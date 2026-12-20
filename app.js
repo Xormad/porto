@@ -836,7 +836,49 @@ function renderSettings() {
     <label>GitHub repo (username/name)</label><input id="cfg-repo" value="${esc(c.repo)}" placeholder="username/portfolio" autocapitalize="off" autocorrect="off">
     <label style="margin-top:8px">GitHub key (token)</label><input id="cfg-token" type="password" value="${esc(c.token)}" placeholder="github_pat_…" autocapitalize="off" autocorrect="off">
     <div class="btn-row"><button class="btn" id="cfg-save">Save</button>${c.token ? `<button class="btn ghost" id="cfg-clear">Remove key</button>` : ""}</div>
+  </div>
+  <div class="card"><h2>Import holdings</h2>
+    <p class="small muted" style="margin-top:0">Paste the import code Claude gives you (or choose the file), then tap Import. It replaces the holdings on this phone. Nothing is uploaded anywhere.</p>
+    <textarea id="imp-text" rows="4" placeholder='{"version":1,"holdings":[...]}' autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+    <div class="btn-row"><label class="btn ghost file-btn">Choose file<input type="file" id="imp-file" accept=".json,application/json,text/plain" hidden></label>
+      <button class="btn" id="imp-check">Import</button></div>
+    <div id="imp-preview"></div>
+  </div>
+  <div class="card"><h2>Backup</h2>
+    <p class="small muted" style="margin-top:0">Copy everything (holdings, dividends, plan) as text, to keep a backup or move to another phone.</p>
+    <div class="btn-row"><button class="btn ghost" id="exp-copy">Copy backup</button></div>
   </div>` + renderAbout();
+}
+
+/* ---------- import / export ---------- */
+function parseImport(text) {
+  let d; try { d = JSON.parse(text); } catch (_) { throw new Error("That isn't a valid import code. Paste the whole text."); }
+  const list = Array.isArray(d) ? d : d.holdings;
+  if (!Array.isArray(list)) throw new Error("No holdings found in the code.");
+  const num = x => { const n = Number(x); return isFinite(n) && n >= 0 ? n : 0; };
+  const str = (x, n = 80) => String(x ?? "").slice(0, n);
+  const date = x => /^\d{4}-\d{2}-\d{2}$/.test(x || "") ? x : "";
+  const holdings = list.map(h => {
+    if (h.div) return { div: true, symbol: str(h.symbol, 20).toUpperCase(), date: date(h.date), bonus: num(h.bonus), cash: num(h.cash), reinvestQty: num(h.reinvestQty), reinvestPrice: num(h.reinvestPrice) };
+    if (h.manual) return { manual: true, name: str(h.name), invested: num(h.invested), value: num(h.value), currency: MANUAL_CCYS.includes(h.currency) ? h.currency : "USD",
+      date: date(h.date), category: MANUAL_CATS.includes(h.category) ? h.category : "Other" };
+    return { symbol: str(h.symbol, 20).toUpperCase(), qty: num(h.qty), cost: num(h.cost), date: date(h.date) };
+  }).filter(h => h.div ? h.symbol : h.manual ? h.name : h.symbol && h.qty > 0);
+  let plan = null;
+  if (d.plan?.targets) { plan = { targets: {}, monthly: num(d.plan.monthly), tolerance: num(d.plan.tolerance ?? 5) }; PLAN_CATS.forEach(c => plan.targets[c] = num(d.plan.targets[c])); }
+  return { holdings, plan };
+}
+function importPreview(text) {
+  const box = $("#imp-preview");
+  try {
+    const r = parseImport(text);
+    state.pendingImport = r;
+    const n = k => r.holdings.filter(k).length;
+    box.innerHTML = `<div class="banner" style="margin-top:10px">Found <b>${n(h => !h.manual && !h.div)}</b> stocks/commodities, <b>${n(h => h.manual)}</b> manual assets, <b>${n(h => h.div)}</b> dividends${r.plan ? " and a plan" : ""}.
+      <ul class="tight small">${r.holdings.slice(0, 40).map(h => `<li>${h.div ? `Dividend ${esc(h.symbol)} ${esc(h.date)}` : h.manual ? `${esc(h.name)} · ${money(h.value, h.currency)}` : `${esc(h.symbol)} · ${fmt(h.qty, h.qty % 1 ? 4 : 0)} @ ${esc(h.cost)}${h.date ? " · " + esc(h.date) : ""}`}</li>`).join("")}</ul>
+      This replaces the ${state.isExample ? "test portfolio" : state.holdings.length + " entries now on this phone"}.
+      <div class="btn-row"><button class="btn" id="imp-go">Yes, replace</button><button class="btn ghost" id="imp-cancel">Cancel</button></div></div>`;
+  } catch (e) { state.pendingImport = null; box.innerHTML = `<div class="banner err" style="margin-top:10px">${esc(e.message)}</div>`; }
 }
 
 function renderAbout() {
@@ -933,6 +975,19 @@ function readForms() {
 document.addEventListener("click", e => {
   const t = e.target.closest("button, .holding, .al-row.cat");
   if (t?.dataset.prange) { state.pRange = +t.dataset.prange; render(); return; }
+  if (t?.id === "imp-check") { importPreview($("#imp-text").value.trim()); return; }
+  if (t?.id === "imp-cancel") { state.pendingImport = null; $("#imp-preview").innerHTML = ""; return; }
+  if (t?.id === "imp-go" && state.pendingImport) {
+    state.holdings = state.pendingImport.holdings; saveHoldings();
+    if (state.pendingImport.plan) localStorage.setItem(PLAN_KEY, JSON.stringify(state.pendingImport.plan));
+    state.pendingImport = null; state.tab = "portfolio"; render(); window.scrollTo(0, 0);
+    setStatus("Holdings imported. Getting latest prices…", "ok"); updatePrices(); return;
+  }
+  if (t?.id === "exp-copy") {
+    const txt = JSON.stringify({ version: 1, holdings: state.holdings, plan: getPlan().example ? undefined : getPlan() });
+    navigator.clipboard?.writeText(txt).then(() => setStatus("Backup copied. Paste it somewhere safe.", "ok"), () => { $("#imp-text").value = txt; setStatus("Couldn't copy automatically; the backup is in the Import box above. Select and copy it.", ""); });
+    setTimeout(() => setStatus(""), 5000); return;
+  }
   if (t?.dataset.cat) { state.allocOpen = state.allocOpen === t.dataset.cat ? null : t.dataset.cat; render(); return; }
   if (t?.id === "plan-save") { localStorage.setItem(PLAN_KEY, JSON.stringify(readPlanForm())); setStatus("Plan saved.", "ok"); setTimeout(() => setStatus(""), 3000); render(); return; }
   if (t?.id === "plan-actual") {
@@ -970,6 +1025,10 @@ document.addEventListener("input", e => {
   if (e.target.form?.id !== "plan-form") return;
   const sum = PLAN_CATS.reduce((s, c) => s + (parseFloat(e.target.form.elements.namedItem("t:" + c).value) || 0), 0);
   const el = $("#plan-sum"); el.textContent = fmt(sum, 1) + "%"; el.className = "num " + (Math.abs(sum - 100) > 0.01 ? "down" : "up");
+});
+document.addEventListener("change", e => {
+  if (e.target.id !== "imp-file" || !e.target.files[0]) return;
+  e.target.files[0].text().then(txt => { $("#imp-text").value = txt; importPreview(txt.trim()); });
 });
 // Hide news pictures that fail to load
 document.addEventListener("error", e => { if (e.target.classList?.contains("n-img") || e.target.classList?.contains("logo")) e.target.remove(); }, true);

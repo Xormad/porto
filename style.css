@@ -234,3 +234,5 @@ form.div-row > button { grid-column: 3; justify-self: end; }
 .plan-in.total { border-top: 1px solid var(--grid); margin-top: 4px; padding-top: 8px; }
 .plan-in.total b { text-align: right; padding-right: 8px; }
 .tabs button { font-size: 10.5px; }
+textarea { width: 100%; background: var(--surface-2); color: var(--text); border: 1px solid var(--surface-3); border-radius: 10px; padding: 9px; font: 13px/1.4 ui-monospace, Menlo, monospace; resize: vertical; }
+.file-btn { display: inline-flex; align-items: center; margin: 0; font-size: 14px; color: var(--text); }
