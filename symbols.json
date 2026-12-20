@@ -30,5 +30,80 @@
     "name": "Crude oil WTI (futures, per barrel)",
     "type": "commodity",
     "about": "West Texas Intermediate crude oil futures, priced in US dollars per barrel."
+  },
+  {
+    "symbol": "AMD",
+    "name": "AMD",
+    "type": "stock"
+  },
+  {
+    "symbol": "GOOGL",
+    "name": "Alphabet",
+    "type": "stock"
+  },
+  {
+    "symbol": "META",
+    "name": "Meta Platforms",
+    "type": "stock"
+  },
+  {
+    "symbol": "MU",
+    "name": "Micron",
+    "type": "stock"
+  },
+  {
+    "symbol": "AVGO",
+    "name": "Broadcom",
+    "type": "stock"
+  },
+  {
+    "symbol": "AMZN",
+    "name": "Amazon",
+    "type": "stock"
+  },
+  {
+    "symbol": "SPCX",
+    "name": "SpaceX",
+    "type": "stock"
+  },
+  {
+    "symbol": "TSLA",
+    "name": "Tesla",
+    "type": "stock"
+  },
+  {
+    "symbol": "NVO",
+    "name": "Novo Nordisk",
+    "type": "stock"
+  },
+  {
+    "symbol": "SG",
+    "name": "Sweetgreen",
+    "type": "stock"
+  },
+  {
+    "symbol": "ORCL",
+    "name": "Oracle",
+    "type": "stock"
+  },
+  {
+    "symbol": "PATH",
+    "name": "UiPath",
+    "type": "stock"
+  },
+  {
+    "symbol": "FSLR",
+    "name": "First Solar",
+    "type": "stock"
+  },
+  {
+    "symbol": "UBER",
+    "name": "Uber",
+    "type": "stock"
+  },
+  {
+    "symbol": "ADBE",
+    "name": "Adobe",
+    "type": "stock"
   }
 ]
