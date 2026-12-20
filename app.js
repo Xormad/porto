@@ -34,7 +34,7 @@ function category(r) {
   return "US stocks";
 }
 
-const state = { data: null, holdings: [], isExample: false, tab: "portfolio", detail: null, range: 260, error: null, busy: false, pRange: 63, sort: "value", newsFilter: "ALL", alloc: "cat" };
+const state = { data: null, holdings: [], isExample: false, tab: "portfolio", detail: null, range: 260, error: null, busy: false, pRange: 63, sort: "value", newsFilter: "ALL", alloc: "cat", allocOpen: null };
 
 // ---------- helpers ----------
 const $ = sel => document.querySelector(sel);
@@ -412,17 +412,36 @@ function displaySym(r) { return r.manual ? r.name : ({ "GC=F": "GOLD", "CL=F": "
 const DONUT_COLORS = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#9887ef"];
 function donutByAsset(rows) {
   const items = rows.filter(r => r.weight).sort((a, b) => b.weight - a.weight);
-  const k = items.length <= 6 ? 6 : 5; // show up to 6 directly, otherwise top 5 + Other
-  const top = items.slice(0, k).map((r, i) => ({ label: displaySym(r), w: r.weight, c: DONUT_COLORS[i] }));
+  const k = items.length <= 6 ? 6 : 5; // donut shows up to 6 slices, the rest as Other
+  const slices = items.slice(0, k).map((r, i) => ({ label: displaySym(r), w: r.weight, c: DONUT_COLORS[i] }));
   const rest = items.slice(k).reduce((s, r) => s + r.weight, 0);
-  if (rest > 0) top.push({ label: "Other", w: rest, c: "#6b6b6b" });
-  return donut(top, items.length, "assets");
+  if (rest > 0) slices.push({ label: "Other", w: rest, c: "#6b6b6b" });
+  const total = rows.reduce((s, r) => s + (r.valueUsd || 0), 0);
+  const list = items.map((r, i) => `<div class="al-row ${r.manual ? "" : "holding"}" ${r.manual ? "" : `data-sym="${esc(r.symbol)}"`}>
+      <i style="background:${i < k ? DONUT_COLORS[i] : "#6b6b6b"}"></i>${avatar(displaySym(r), r.symbol || r.name, r.manual ? category(r) : null)}
+      <span class="al-name">${esc(displaySym(r))}<small>${esc(category(r))}</small></span>
+      <span class="al-val num"><b>${money(r.valueUsd)}</b><small>${fmt(r.weight, 1)}%</small></span></div>`).join("");
+  return donut(slices, money(total, "USD").replace(/\.\d+$/, ""), "total") + `<div class="al-list">${list}</div>`;
+}
+function catTotals(rows) {
+  const by = {};
+  rows.filter(r => r.valueUsd).forEach(r => { const c = category(r); (by[c] ||= { usd: 0, rows: [] }); by[c].usd += r.valueUsd; by[c].rows.push(r); });
+  return by;
 }
 function donutByCategory(rows) {
-  const by = {};
-  rows.filter(r => r.weight).forEach(r => { const c = category(r); by[c] = (by[c] || 0) + r.weight; });
-  const top = Object.entries(by).sort((a, b) => b[1] - a[1]).map(([label, w]) => ({ label, w, c: CAT_COLORS[label] || "#6b6b6b" }));
-  return donut(top, top.length, "categories");
+  const by = catTotals(rows), total = Object.values(by).reduce((s, c) => s + c.usd, 0);
+  const cats = Object.entries(by).sort((a, b) => b[1].usd - a[1].usd);
+  const slices = cats.map(([label, c]) => ({ label, w: c.usd / total * 100, c: CAT_COLORS[label] || "#6b6b6b" }));
+  const list = cats.map(([label, c]) => {
+    const open = state.allocOpen === label;
+    return `<div class="al-row cat" data-cat="${esc(label)}"><i style="background:${CAT_COLORS[label] || "#6b6b6b"}"></i>
+        <span class="al-name">${esc(label)}<small>${c.rows.length} holding${c.rows.length > 1 ? "s" : ""} ${open ? "▴" : "▾"}</small></span>
+        <span class="al-val num"><b>${money(c.usd)}</b><small>${fmt(c.usd / total * 100, 1)}%</small></span></div>
+      ${open ? `<div class="al-sub">${c.rows.sort((a, b) => b.valueUsd - a.valueUsd).map(r => `<div class="al-row sub ${r.manual ? "" : "holding"}" ${r.manual ? "" : `data-sym="${esc(r.symbol)}"`}>
+        ${avatar(displaySym(r), r.symbol || r.name, r.manual ? category(r) : null)}<span class="al-name">${esc(displaySym(r))}<small>${esc(r.manual ? money(r.value, r.currency) : fmt(r.qty, r.qty % 1 ? 4 : 0) + " × " + money(r.a.price, r.a.currency))}</small></span>
+        <span class="al-val num"><b>${money(r.valueUsd)}</b><small>${fmt(r.valueUsd / c.usd * 100, 1)}% of ${esc(label)}</small></span></div>`).join("")}</div>` : ""}`;
+  }).join("");
+  return donut(slices, money(total).replace(/\.\d+$/, ""), "total") + `<div class="al-list">${list}</div>`;
 }
 function donut(top, centerN, centerL) {
   const R = 42, C = 2 * Math.PI * R; let off = 0;
@@ -431,9 +450,119 @@ function donut(top, centerN, centerL) {
     const s = `<circle r="${R}" cx="60" cy="60" fill="none" stroke="${t.c}" stroke-width="16" stroke-dasharray="${Math.max(len - gap, 0)} ${C}" stroke-dashoffset="${-off}" transform="rotate(-90 60 60)"><title>${esc(t.label)} ${fmt(t.w, 1)}%</title></circle>`;
     off += len; return s;
   }).join("");
-  return `<div class="donut-wrap"><svg viewBox="0 0 120 120" class="donut" role="img" aria-label="Allocation">${arcs}
-      <text x="60" y="57" text-anchor="middle" class="donut-n">${centerN}</text><text x="60" y="72" text-anchor="middle" class="donut-l">${centerL}</text></svg>
-    <div class="donut-legend">${top.map(t => `<div><i style="background:${t.c}"></i><span>${esc(t.label)}</span><b class="num">${fmt(t.w, 1)}%</b></div>`).join("")}</div></div>`;
+  return `<div class="donut-center"><svg viewBox="0 0 120 120" class="donut big" role="img" aria-label="Allocation">${arcs}
+      <text x="60" y="58" text-anchor="middle" class="donut-n">${esc(centerN)}</text><text x="60" y="72" text-anchor="middle" class="donut-l">${esc(centerL)}</text></svg></div>`;
+}
+
+// ---------- Plan vs actual ----------
+const PLAN_KEY = "plan.v1";
+const PLAN_CATS = ["Kuwait (KSE)", "US stocks", "Commodities", "Real estate", "Cash", "Fixed deposit", "Other markets"];
+// Example plan (a guess until you enter your own)
+const EXAMPLE_PLAN = { example: true, targets: { "Kuwait (KSE)": 30, "US stocks": 30, "Commodities": 10, "Real estate": 10, "Cash": 15, "Fixed deposit": 5, "Other markets": 0 }, monthly: 500, tolerance: 5 };
+function getPlan() { try { return JSON.parse(localStorage.getItem(PLAN_KEY)) || EXAMPLE_PLAN; } catch (_) { return EXAMPLE_PLAN; } }
+
+/* Compare actual allocation to the plan and work out what to do. All amounts in USD. */
+function planAnalysis(p, plan) {
+  const by = catTotals(p.rows), total = p.totalUsd || 0;
+  const cats = PLAN_CATS.filter(c => (plan.targets[c] || 0) > 0 || by[c]);
+  const rows = cats.map(c => {
+    const actualUsd = by[c]?.usd || 0, target = plan.targets[c] || 0;
+    const actual = total ? actualUsd / total * 100 : 0, targetUsd = total * target / 100;
+    return { cat: c, target, actual, diff: actual - target, actualUsd, targetUsd, gapUsd: targetUsd - actualUsd, holdings: by[c]?.rows || [] };
+  });
+  const tol = plan.tolerance ?? 5;
+  const off = rows.filter(r => Math.abs(r.diff) > tol).sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff));
+  // Next contribution: fill the biggest gaps first, in proportion to how far below target each category is
+  const M = plan.monthly || 0, under = rows.filter(r => r.gapUsd > 0);
+  const underSum = under.reduce((s, r) => s + r.gapUsd, 0);
+  const split = under.map(r => ({ cat: r.cat, usd: underSum ? Math.min(r.gapUsd, M * r.gapUsd / underSum) : 0 })).filter(x => x.usd >= 1);
+  // Months until on target using only new money (no selling). Approximate: total money grows by M each month.
+  let months = null;
+  if (M > 0 && off.length) {
+    for (let m = 1; m <= 240; m++) {
+      const T = total + M * m;
+      const overOk = rows.every(r => r.actualUsd <= T * (r.target + tol) / 100); // overweights shrink as the total grows
+      const need = rows.reduce((s, r) => s + Math.max(0, T * (r.target - tol) / 100 - r.actualUsd), 0); // money underweights need
+      if (overOk && need <= M * m) { months = m; break; }
+    }
+  }
+  const sumTargets = PLAN_CATS.reduce((s, c) => s + (plan.targets[c] || 0), 0);
+  return { rows, off, split, months, total, tol, sumTargets };
+}
+
+/* Best holdings to buy in an underweight category / trim in an overweight one, using the signals. */
+function picks(r, mode) {
+  const order = mode === "buy" ? { BUY: 0, HOLD: 1, "NOT ENOUGH DATA": 2, SELL: 3 } : { SELL: 0, HOLD: 1, "NOT ENOUGH DATA": 2, BUY: 3 };
+  const list = r.holdings.filter(h => !h.manual && h.a?.signal).sort((a, b) => (order[a.a.signal.action] - order[b.a.signal.action]) || (mode === "buy" ? (a.weight - b.weight) : (b.weight - a.weight)));
+  if (mode === "buy") return list.filter(h => h.a.signal.action !== "SELL").slice(0, 2);
+  return list.slice(0, 2);
+}
+
+function renderPlan() {
+  setHeader("Plan", false);
+  if (!state.data) return banners() + `<div class="card muted">Loading…</div>`;
+  const plan = getPlan(), p = positions(), A = planAnalysis(p, plan);
+  let h = banners();
+  if (plan.example) h += `<div class="banner"><b>EXAMPLE PLAN.</b> These targets are placeholders. Set your own below and tap Save plan.</div>`;
+  if (Math.abs(A.sumTargets - 100) > 0.01) h += `<div class="banner err">Your targets add up to ${fmt(A.sumTargets, 1)}%, not 100%. Results below are off until you fix them.</div>`;
+
+  // headline
+  const onTrack = !A.off.length;
+  h += `<section class="plan-head ${onTrack ? "ok" : "bad"}"><div class="ph-icon">${onTrack ? "✓" : "!"}</div>
+    <div><div class="ph-title">${onTrack ? "On plan" : `${A.off.length} categor${A.off.length > 1 ? "ies" : "y"} off plan`}</div>
+    <div class="small muted">Tolerance ±${fmt(A.tol, 0)} pts · portfolio ${money(A.total)}</div></div></section>`;
+
+  // target vs actual bars
+  const max = Math.max(...A.rows.map(r => Math.max(r.actual, r.target)), 1);
+  h += `<h2 class="sec">Plan vs actual</h2><div class="card">${A.rows.map(r => {
+    const flag = Math.abs(r.diff) > A.tol;
+    return `<div class="pv-row"><div class="pv-top"><span><i style="background:${CAT_COLORS[r.cat]}"></i>${esc(r.cat)}</span>
+        <span class="num ${flag ? (r.diff > 0 ? "warn" : "down") : "muted"}">${r.diff >= 0 ? "+" : "−"}${fmt(Math.abs(r.diff), 1)} pts</span></div>
+      <div class="pv-bar"><span class="pv-act" style="width:${r.actual / max * 100}%;background:${CAT_COLORS[r.cat]}"></span><span class="pv-tgt" style="left:${r.target / max * 100}%"></span></div>
+      <div class="pv-sub num small muted"><span>Actual ${fmt(r.actual, 1)}% · ${money(r.actualUsd)}</span><span>Target ${fmt(r.target, 1)}% · ${money(r.targetUsd)}</span></div></div>`;
+  }).join("")}<p class="note" style="margin:8px 0 0">Bar = actual. White line = target.</p></div>`;
+
+  // report
+  h += `<h2 class="sec">Report</h2><div class="card report">`;
+  if (onTrack) h += `<p>Every category is within ±${fmt(A.tol, 0)} pts of target. No action needed.</p>`;
+  else h += `<ul class="tight">${A.off.map(r => `<li><b>${esc(r.cat)}</b> is ${r.diff > 0 ? "over" : "under"} target by <b>${fmt(Math.abs(r.diff), 1)} pts</b> (${money(Math.abs(r.gapUsd))} ${r.diff > 0 ? "too much" : "short"}).</li>`).join("")}</ul>`;
+  h += `</div>`;
+
+  // recommendations
+  h += `<h2 class="sec">What to do</h2><div class="card report">`;
+  if (A.split.length && plan.monthly) {
+    h += `<h3 style="margin-top:0">Next ${money(plan.monthly)} you invest</h3><ul class="tight">${A.split.map(x => {
+      const r = A.rows.find(y => y.cat === x.cat), pk = picks(r, "buy");
+      return `<li>Put <b>${money(x.usd)}</b> into <b>${esc(x.cat)}</b>${pk.length ? ` (e.g. ${pk.map(k => `${esc(displaySym(k))} ${badgeMini(k.a.signal.action)}`).join(", ")})` : ""}.</li>`;
+    }).join("")}</ul>`;
+    if (A.months) h += `<p class="small muted">At ${money(plan.monthly)}/month, you'd be back within tolerance in about <b>${A.months} month${A.months > 1 ? "s" : ""}</b> without selling anything (estimate, ignores price moves).</p>`;
+  }
+  const over = A.off.filter(r => r.diff > 0), under = A.off.filter(r => r.diff < 0);
+  if (over.length || under.length) {
+    h += `<h3>To rebalance now</h3><ul class="tight">`;
+    over.forEach(r => { const pk = picks(r, "sell"); h += `<li>Reduce <b>${esc(r.cat)}</b> by <b>${money(-r.gapUsd)}</b>${pk.length ? `. Trim first: ${pk.map(k => `${esc(displaySym(k))} ${badgeMini(k.a.signal.action)}`).join(", ")}` : r.cat === "Cash" ? ". Move it into the underweight categories" : ""}.</li>`; });
+    under.forEach(r => { const pk = picks(r, "buy"); h += `<li>Add <b>${money(r.gapUsd)}</b> to <b>${esc(r.cat)}</b>${pk.length ? `. Best candidates: ${pk.map(k => `${esc(displaySym(k))} ${badgeMini(k.a.signal.action)}`).join(", ")}` : r.holdings.length ? "" : ". You hold nothing here yet"}.</li>`; });
+    h += `</ul><p class="small muted">Selling can trigger fees or taxes. Using new money only (above) avoids that but is slower.</p>`;
+  }
+  if (onTrack && !A.split.length) h += `<p>Keep investing according to your targets.</p>`;
+  h += `<p class="note" style="margin:8px 0 0">Candidates are ranked by each holding's signal (BUY first; SELL-rated holdings are never suggested for buying).</p></div>`;
+
+  // editor
+  h += `<h2 class="sec">Your plan</h2><div class="card"><form id="plan-form">
+    ${PLAN_CATS.map(c => `<div class="plan-in"><span><i style="background:${CAT_COLORS[c]}"></i>${esc(c)}</span>
+      <input name="t:${esc(c)}" type="number" step="any" min="0" max="100" inputmode="decimal" value="${esc(plan.targets[c] ?? 0)}"><span class="muted">%</span></div>`).join("")}
+    <div class="plan-in total"><span>Total</span><b class="num ${Math.abs(A.sumTargets - 100) > 0.01 ? "down" : "up"}" id="plan-sum">${fmt(A.sumTargets, 1)}%</b><span></span></div>
+    <div class="plan-in"><span>Monthly investment (USD)</span><input name="monthly" type="number" step="any" min="0" inputmode="decimal" value="${esc(plan.monthly ?? 0)}"><span></span></div>
+    <div class="plan-in"><span>Tolerance (± pts)</span><input name="tolerance" type="number" step="any" min="0" inputmode="decimal" value="${esc(plan.tolerance ?? 5)}"><span></span></div>
+    </form>
+    <div class="btn-row"><button class="btn" id="plan-save">Save plan</button><button class="btn ghost" id="plan-actual">Use current mix as plan</button></div>
+    <p class="note">"Use current mix" sets your targets to today's actual allocation, as a starting point you can tweak.</p></div>`;
+  return h;
+}
+function readPlanForm() {
+  const f = $("#plan-form"), targets = {};
+  PLAN_CATS.forEach(c => targets[c] = parseFloat(f.elements.namedItem("t:" + c).value) || 0);
+  return { targets, monthly: parseFloat(f.elements.namedItem("monthly").value) || 0, tolerance: parseFloat(f.elements.namedItem("tolerance").value) || 0 };
 }
 
 function renderPortfolio() {
@@ -782,7 +911,7 @@ function drawChart() {
 function render() {
   const view = $("#view");
   if (state.detail) view.innerHTML = renderDetail(state.detail);
-  else view.innerHTML = ({ portfolio: renderPortfolio, news: renderNews, holdings: renderHoldings, settings: renderSettings })[state.tab]();
+  else view.innerHTML = ({ portfolio: renderPortfolio, news: renderNews, holdings: renderHoldings, settings: renderSettings, plan: renderPlan })[state.tab]();
   document.querySelectorAll(".tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === state.tab && !state.detail));
   if (state.detail && state.data?.assets?.[state.detail]?.history) drawChart();
   if (!state.detail && state.tab === "portfolio") drawPortfolioChart();
@@ -802,8 +931,17 @@ function readForms() {
 }
 
 document.addEventListener("click", e => {
-  const t = e.target.closest("button, .holding");
+  const t = e.target.closest("button, .holding, .al-row.cat");
   if (t?.dataset.prange) { state.pRange = +t.dataset.prange; render(); return; }
+  if (t?.dataset.cat) { state.allocOpen = state.allocOpen === t.dataset.cat ? null : t.dataset.cat; render(); return; }
+  if (t?.id === "plan-save") { localStorage.setItem(PLAN_KEY, JSON.stringify(readPlanForm())); setStatus("Plan saved.", "ok"); setTimeout(() => setStatus(""), 3000); render(); return; }
+  if (t?.id === "plan-actual") {
+    const by = catTotals(positions().rows), tot = Object.values(by).reduce((s, c) => s + c.usd, 0), cur = readPlanForm();
+    PLAN_CATS.forEach(c => cur.targets[c] = tot ? Math.round((by[c]?.usd || 0) / tot * 1000) / 10 : 0);
+    const diff = Math.round((100 - PLAN_CATS.reduce((s, c) => s + cur.targets[c], 0)) * 10) / 10; // fix rounding so it sums to 100
+    const big = PLAN_CATS.reduce((m, c) => cur.targets[c] > cur.targets[m] ? c : m, PLAN_CATS[0]); cur.targets[big] = Math.round((cur.targets[big] + diff) * 10) / 10;
+    localStorage.setItem(PLAN_KEY, JSON.stringify(cur)); render(); return;
+  }
   if (t?.dataset.alloc) { state.alloc = t.dataset.alloc; render(); return; }
   if (t?.dataset.sort) { state.sort = t.dataset.sort; render(); return; }
   if (t?.dataset.nf) { state.newsFilter = t.dataset.nf; render(); return; }
@@ -828,6 +966,11 @@ document.addEventListener("click", e => {
   else if (t.id === "cfg-clear") { const c = getCfg(); localStorage.setItem(CFG_KEY, JSON.stringify({ relay: c.relay, repo: c.repo, token: "" })); render(); }
 });
 
+document.addEventListener("input", e => {
+  if (e.target.form?.id !== "plan-form") return;
+  const sum = PLAN_CATS.reduce((s, c) => s + (parseFloat(e.target.form.elements.namedItem("t:" + c).value) || 0), 0);
+  const el = $("#plan-sum"); el.textContent = fmt(sum, 1) + "%"; el.className = "num " + (Math.abs(sum - 100) > 0.01 ? "down" : "up");
+});
 // Hide news pictures that fail to load
 document.addEventListener("error", e => { if (e.target.classList?.contains("n-img") || e.target.classList?.contains("logo")) e.target.remove(); }, true);
 
