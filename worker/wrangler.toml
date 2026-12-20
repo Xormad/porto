@@ -2,3 +2,7 @@ name = "porto-relay"
 main = "index.js"
 compatibility_date = "2026-12-01"
 workers_dev = true
+
+[[kv_namespaces]]
+binding = "PORTFOLIO"
+id = "9843d328e40240fe8557f88f14444b0a"
