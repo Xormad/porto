@@ -7,7 +7,7 @@ const CFG_KEY = "github.v1";
 const WORKFLOW = "update-data.yml";
 const RELAY_CACHE_KEY = "relay.v1";
 // The price relay on Cloudflare (filled in once it is deployed). Can be overridden in Settings.
-const DEFAULT_RELAY_URL = "";
+const DEFAULT_RELAY_URL = "https://porto-relay.abdulwahabma-99.workers.dev";
 // Yahoo quotes some markets in a sub-unit (e.g. Kuwait in fils). Convert to the main unit.
 const SUBUNITS = { KWF: ["KWD", 1000], GBp: ["GBP", 100], GBX: ["GBP", 100], ZAc: ["ZAR", 100], ILA: ["ILS", 100] };
 const MANUAL_CCYS = ["USD", "KWD", "SAR", "AED", "EUR", "GBP", "QAR", "BHD"];
