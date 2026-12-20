@@ -105,5 +105,20 @@
     "symbol": "ADBE",
     "name": "Adobe",
     "type": "stock"
+  },
+  {
+    "symbol": "KFH.KW",
+    "name": "Kuwait Finance House",
+    "type": "stock"
+  },
+  {
+    "symbol": "ZAIN.KW",
+    "name": "Zain (Mobile Telecommunications Co.)",
+    "type": "stock"
+  },
+  {
+    "symbol": "MABANEE.KW",
+    "name": "Mabanee",
+    "type": "stock"
   }
 ]
