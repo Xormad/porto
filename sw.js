@@ -1,5 +1,5 @@
 // Offline support: app files come from cache, market data is always fetched fresh when online.
-const CACHE = "portfolio-v3";
+const CACHE = "portfolio-v4";
 const SHELL = ["./", "index.html", "style.css", "analysis.js", "app.js", "manifest.webmanifest", "icons/icon-192.png"];
 
 self.addEventListener("install", e => {
@@ -14,7 +14,8 @@ self.addEventListener("fetch", e => {
   if (e.request.method !== "GET" || url.origin !== location.origin) return;
   // Network first for everything, cache as fallback, so updates show up right away.
   e.respondWith(
-    fetch(e.request).then(res => {
+    // "no-cache" = always check the server for a newer version (the browser would otherwise reuse files for up to 10 min)
+    fetch(e.request, { cache: "no-cache" }).then(res => {
       if (res.ok) {
         const copy = res.clone();
         const key = url.pathname.endsWith("data.json") ? new Request(url.origin + url.pathname) : e.request;
