@@ -131,3 +131,5 @@ ul.tight li { margin: 4px 0; }
 .status.ok { background: color-mix(in srgb, var(--good) 22%, var(--surface)); }
 ol.steps { margin: 6px 0; padding-left: 20px; font-size: 13px; }
 ol.steps li { margin: 5px 0; }
+.manual-row { grid-template-columns: 1fr 1fr 0.8fr auto; }
+.card > .btn.ghost { margin-top: 4px; }

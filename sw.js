@@ -1,6 +1,6 @@
 // Offline support: app files come from cache, market data is always fetched fresh when online.
-const CACHE = "portfolio-v1";
-const SHELL = ["./", "index.html", "style.css", "app.js", "manifest.webmanifest", "icons/icon-192.png"];
+const CACHE = "portfolio-v2";
+const SHELL = ["./", "index.html", "style.css", "analysis.js", "app.js", "manifest.webmanifest", "icons/icon-192.png"];
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

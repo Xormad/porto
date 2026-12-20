@@ -5,6 +5,8 @@ on:
     # Once a day after US market close: 22:30 UTC = 1:30 AM Riyadh, Monday to Friday.
     # GitHub may start it a few minutes late.
     - cron: "30 22 * * 1-5"
+    # After Boursa Kuwait closes (trading ends 1:15 PM Kuwait): 10:45 UTC = 1:45 PM Riyadh, Sunday to Thursday.
+    - cron: "45 10 * * 0-4"
   # Lets the Update button in the app start a run on demand
   workflow_dispatch: {}
   # Publish right away when the app's code changes
