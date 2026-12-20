@@ -190,3 +190,12 @@ form.hold-row { grid-template-columns: 1fr 1fr 1fr auto; padding-bottom: 10px; b
 form.hold-row > div:nth-child(1) { grid-column: 1 / 2; }
 form.hold-row > div:nth-child(2) { grid-column: 2 / 5; }
 input[type="date"] { min-height: 40px; }
+.avatar { position: relative; overflow: hidden; }
+.avatar img.logo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #fff; padding: 4px; border-radius: 50%; }
+.avatar.icon svg { width: 22px; height: 22px; }
+form.hold-row .span-all { grid-column: 1 / -1; }
+form.div-row { grid-template-columns: 1fr 1fr 1fr; }
+form.div-row > div:nth-child(1) { grid-column: 1 / 2; }
+form.div-row > div:nth-child(2) { grid-column: 2 / 4; }
+form.div-row > button { grid-column: 3; justify-self: end; }
+.row.manual .r-main { grid-column: 2 / 4; }

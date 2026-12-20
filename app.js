@@ -18,10 +18,23 @@ const EXAMPLE_HOLDINGS = [
   { symbol: "NBK.KW", qty: 1000, cost: 0.85 },
   { symbol: "GC=F", qty: 1, cost: 3500 },
   { symbol: "CL=F", qty: 10, cost: 75 },
-  { manual: true, name: "Stake property (example)", invested: 2000, value: 2150, currency: "USD" },
+  { manual: true, name: "Stake property (example)", invested: 2000, value: 2150, currency: "USD", category: "Real estate" },
+  { manual: true, name: "Cash reserve (example)", invested: 1000, value: 1000, currency: "KWD", category: "Cash" },
+  { div: true, symbol: "NBK.KW", date: "2026-03-15", bonus: 50, cash: 25, reinvestQty: 28, reinvestPrice: 0.88 },
 ];
+const MANUAL_CATS = ["Real estate", "Cash", "Fixed deposit", "Other"];
+// Fixed colors per category, so a category keeps its color whatever else changes
+const CAT_COLORS = { "Kuwait (KSE)": "#338ced", "US stocks": "#e76624", "Real estate": "#00a888", "Commodities": "#d28e05",
+  "Cash": "#e24d8b", "Fixed deposit": "#9887ef", "Other markets": "#6b6b6b", "Other": "#4a4a4a" };
+function category(r) {
+  if (r.manual) return r.category || "Real estate";
+  if (/=F$/.test(r.symbol)) return "Commodities";
+  if (/\.KW$/.test(r.symbol)) return "Kuwait (KSE)";
+  if (/\.[A-Z]{1,3}$/.test(r.symbol)) return "Other markets";
+  return "US stocks";
+}
 
-const state = { data: null, holdings: [], isExample: false, tab: "portfolio", detail: null, range: 260, error: null, busy: false, pRange: 63, sort: "value", newsFilter: "ALL" };
+const state = { data: null, holdings: [], isExample: false, tab: "portfolio", detail: null, range: 260, error: null, busy: false, pRange: 63, sort: "value", newsFilter: "ALL", alloc: "cat" };
 
 // ---------- helpers ----------
 const $ = sel => document.querySelector(sel);
@@ -142,7 +155,7 @@ function lastClose() {
 
 /* Fresh prices for every holding (and the exchange rates they need) from the relay. */
 async function fetchFromRelay(relay) {
-  const syms = [...new Set(state.holdings.filter(h => !h.manual && h.symbol).map(h => h.symbol))];
+  const syms = [...new Set(state.holdings.filter(h => !h.manual && h.symbol).map(h => h.symbol))]; // includes dividend rows' symbols
   if (!syms.length) throw new Error("no holdings to update");
   const ccys = new Set(state.holdings.filter(h => h.manual).map(h => h.currency));
   syms.forEach(s => { const a = state.data?.assets?.[s]; if (a?.currency) ccys.add(a.currency); });
@@ -202,13 +215,26 @@ function positions() {
   const fx = state.data?.fx || { USD: 1 };
   // Several purchases of the same symbol become one holding with a weighted average price.
   const groups = new Map(), list = [];
+  const group = sym => {
+    let g = groups.get(sym);
+    if (!g) { g = { symbol: sym, qty: 0, costSum: 0, buyQty: 0, buyCost: 0, lots: [], divs: [], divCash: 0, bonus: 0 }; groups.set(sym, g); list.push(g); }
+    return g;
+  };
   state.holdings.forEach(h => {
+    if (h.div) {
+      if (!h.symbol) return;
+      // Dividend: bonus shares are free, cash received lowers your cost, shares bought with that cash are added.
+      const g = group(h.symbol), rq = h.reinvestQty || 0, inv = rq * (h.reinvestPrice || 0) - (h.cash || 0);
+      g.qty += (h.bonus || 0) + rq; g.costSum += inv; g.divCash += h.cash || 0; g.bonus += h.bonus || 0;
+      g.divs.push(h); g.lots.push({ qty: (h.bonus || 0) + rq, cost: h.reinvestPrice || 0, inv, date: h.date || "" });
+      return;
+    }
     if (h.manual || !h.symbol) { list.push(h); return; }
-    let g = groups.get(h.symbol);
-    if (!g) { g = { symbol: h.symbol, qty: 0, costSum: 0, lots: [] }; groups.set(h.symbol, g); list.push(g); }
-    g.qty += h.qty; g.costSum += h.qty * h.cost; g.lots.push({ qty: h.qty, cost: h.cost, date: h.date || "" });
+    const g = group(h.symbol);
+    g.qty += h.qty; g.costSum += h.qty * h.cost; g.buyQty += h.qty; g.buyCost += h.qty * h.cost;
+    g.lots.push({ qty: h.qty, cost: h.cost, inv: h.qty * h.cost, date: h.date || "" });
   });
-  list.forEach(g => { if (g.lots) g.cost = g.qty ? g.costSum / g.qty : 0; });
+  list.forEach(g => { if (g.lots) { g.cost = g.qty ? g.costSum / g.qty : 0; g.origCost = g.buyQty ? g.buyCost / g.buyQty : null; } });
   const rows = list.map(h => {
     if (h.manual) {
       const rate = fx[h.currency] ?? null;
@@ -297,7 +323,7 @@ function portfolioSeries(p) {
     rows.forEach((r, i) => {
       const c = maps[i].get(d); if (c != null) lastVal[i] = c;
       const rate = fx[r.a.currency];
-      r.lots.forEach(l => { if (!l.date || l.date <= d) { v += (lastVal[i] ?? l.cost) * l.qty * rate; inv += l.cost * l.qty * rate; } });
+      r.lots.forEach(l => { if (!l.date || l.date <= d) { v += (lastVal[i] ?? l.cost) * l.qty * rate; inv += l.inv * rate; } });
     });
     manual.forEach(m => { if (!m.date || m.date <= d) { v += m.valueUsd; inv += m.costUsd || 0; } });
     values.push(v); invested.push(inv);
@@ -359,21 +385,46 @@ function sparkline(close, n = 30) {
 }
 
 const AVATAR_COLORS = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
-function avatar(label, key) {
+// Icons for commodities and manual categories (simple inline drawings)
+const ICONS = {
+  "GC=F": '<svg viewBox="0 0 24 24"><path d="M3 18h8l-1.5-5h-5zM13 18h8l-1.5-5h-5zM8 11.5h8L14.5 6.5h-5z" fill="#f5c542" stroke="#b8860b" stroke-width=".8"/></svg>',
+  "SI=F": '<svg viewBox="0 0 24 24"><path d="M3 18h8l-1.5-5h-5zM13 18h8l-1.5-5h-5zM8 11.5h8L14.5 6.5h-5z" fill="#d9d9d9" stroke="#8a8a8a" stroke-width=".8"/></svg>',
+  "CL=F": '<svg viewBox="0 0 24 24"><path d="M12 3c3 4.5 6 7.6 6 11a6 6 0 0 1-12 0c0-3.4 3-6.5 6-11z" fill="#1d1d1d" stroke="#e7e7e7" stroke-width="1.2"/></svg>',
+  "Real estate": '<svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9h-6v-6H9v6H3z" fill="#fff"/></svg>',
+  "Cash": '<svg viewBox="0 0 24 24"><rect x="2.5" y="6.5" width="19" height="11" rx="2" fill="none" stroke="#fff" stroke-width="1.8"/><circle cx="12" cy="12" r="2.6" fill="#fff"/></svg>',
+  "Fixed deposit": '<svg viewBox="0 0 24 24"><path d="M3 9l9-5 9 5zM5 10h2v7H5zM11 10h2v7h-2zM17 10h2v7h-2zM3 18h18v2H3z" fill="#fff"/></svg>',
+  "Other": '<svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="2" fill="#fff"/><circle cx="12" cy="12" r="2" fill="#fff"/><circle cx="18" cy="12" r="2" fill="#fff"/></svg>',
+};
+const NO_LOGO = /(=|\^)/; // futures, indexes, FX: no company logo
+function avatar(label, key, cat) {
   let h = 0; for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const icon = ICONS[key] || (cat && ICONS[cat]);
+  if (icon) return `<span class="avatar icon" style="background:${cat ? CAT_COLORS[cat] : "#2a2b2f"}">${icon}</span>`;
   const txt = label.replace(/[=^].*$/, "").replace(/\..*$/, "").slice(0, 4);
-  return `<span class="avatar" style="background:${AVATAR_COLORS[h % AVATAR_COLORS.length]}">${esc(txt)}</span>`;
+  // Company logo (falls back to the colored letters if the logo can't load)
+  const logo = !NO_LOGO.test(key) && /^[A-Z0-9.\-]+$/.test(key)
+    ? `<img class="logo" src="https://financialmodelingprep.com/image-stock/${encodeURIComponent(key)}.png" alt="" loading="lazy" referrerpolicy="no-referrer">` : "";
+  return `<span class="avatar" style="background:${AVATAR_COLORS[h % AVATAR_COLORS.length]}">${esc(txt)}${logo}</span>`;
 }
 function displaySym(r) { return r.manual ? r.name : ({ "GC=F": "GOLD", "CL=F": "OIL", "SI=F": "SILVER" })[r.symbol] || r.symbol.replace(/\.KW$/, ""); }
 
 // Allocation donut: top 5 holdings + Other (a donut with many slices is unreadable)
 const DONUT_COLORS = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#9887ef"];
-function donut(rows) {
+function donutByAsset(rows) {
   const items = rows.filter(r => r.weight).sort((a, b) => b.weight - a.weight);
   const k = items.length <= 6 ? 6 : 5; // show up to 6 directly, otherwise top 5 + Other
   const top = items.slice(0, k).map((r, i) => ({ label: displaySym(r), w: r.weight, c: DONUT_COLORS[i] }));
   const rest = items.slice(k).reduce((s, r) => s + r.weight, 0);
   if (rest > 0) top.push({ label: "Other", w: rest, c: "#6b6b6b" });
+  return donut(top, items.length, "assets");
+}
+function donutByCategory(rows) {
+  const by = {};
+  rows.filter(r => r.weight).forEach(r => { const c = category(r); by[c] = (by[c] || 0) + r.weight; });
+  const top = Object.entries(by).sort((a, b) => b[1] - a[1]).map(([label, w]) => ({ label, w, c: CAT_COLORS[label] || "#6b6b6b" }));
+  return donut(top, top.length, "categories");
+}
+function donut(top, centerN, centerL) {
   const R = 42, C = 2 * Math.PI * R; let off = 0;
   const arcs = top.map(t => {
     const len = C * t.w / 100, gap = top.length > 1 ? 2 : 0;
@@ -381,7 +432,7 @@ function donut(rows) {
     off += len; return s;
   }).join("");
   return `<div class="donut-wrap"><svg viewBox="0 0 120 120" class="donut" role="img" aria-label="Allocation">${arcs}
-      <text x="60" y="57" text-anchor="middle" class="donut-n">${items.length}</text><text x="60" y="72" text-anchor="middle" class="donut-l">assets</text></svg>
+      <text x="60" y="57" text-anchor="middle" class="donut-n">${centerN}</text><text x="60" y="72" text-anchor="middle" class="donut-l">${centerL}</text></svg>
     <div class="donut-legend">${top.map(t => `<div><i style="background:${t.c}"></i><span>${esc(t.label)}</span><b class="num">${fmt(t.w, 1)}%</b></div>`).join("")}</div></div>`;
 }
 
@@ -435,9 +486,8 @@ function renderPortfolio() {
     <div class="list">`;
   for (const r of rows) {
     if (r.manual) {
-      h += `<div class="row holding manual">${avatar(r.name.slice(0, 2).toUpperCase(), r.name)}
-        <div class="r-main"><div class="r-sym">${esc(r.name)}</div><div class="r-sub">Manual · invested ${money(r.invested, r.currency)}</div></div>
-        <div class="r-spark"><span class="badge NA">MANUAL</span></div>
+      h += `<div class="row holding manual">${avatar(r.name.slice(0, 2).toUpperCase(), r.name, category(r))}
+        <div class="r-main"><div class="r-sym">${esc(r.name)}</div><div class="r-sub">${esc(category(r))}${["Cash"].includes(category(r)) ? "" : " · invested " + money(r.invested, r.currency)}</div></div>
         <div class="r-right num"><div>${money(r.value, r.currency)}</div><div class="small ${cls(r.pl)}">${signed(r.plPct)}</div></div></div>`;
       continue;
     }
@@ -453,7 +503,8 @@ function renderPortfolio() {
   }
   h += `</div>`;
 
-  if (p.rows.some(r => r.weight)) h += `<h2 class="sec">Allocation</h2><div class="card">${donut(p.rows)}</div>`;
+  if (p.rows.some(r => r.weight)) h += `<div class="sec-row"><h2 class="sec">Allocation</h2><div class="seg small-seg">${[["cat", "Category"], ["asset", "Asset"]].map(([k, l]) => `<button data-alloc="${k}" class="${state.alloc === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
+    <div class="card">${state.alloc === "asset" ? donutByAsset(p.rows) : donutByCategory(p.rows)}</div>`;
   h += `<p class="note">Prices: ${esc(state.data.source)}, latest as of ${esc(lastClose())}. Auto-refresh after the Kuwait and US closes, or tap Update.</p>`;
   return h;
 }
@@ -496,7 +547,10 @@ function renderDetail(sym) {
   if (pos) {
     h += `<div class="card"><h2>Your position</h2><div class="stats num">
       <div><span class="muted">Quantity</span><span>${fmt(pos.qty, pos.qty % 1 ? 4 : 0)}</span></div>
-      <div><span class="muted">Avg buy price</span><span>${money(pos.cost, a.currency)}</span></div>
+      <div><span class="muted">${pos.divs?.length ? "Avg price (after dividends)" : "Avg buy price"}</span><span>${money(pos.cost, a.currency)}</span></div>
+      ${pos.divs?.length ? `<div><span class="muted">Original avg price</span><span>${money(pos.origCost, a.currency)}</span></div>
+      <div><span class="muted">Cash dividends</span><span>${money(pos.divCash, a.currency)}</span></div>
+      <div><span class="muted">Bonus shares</span><span>${fmt(pos.bonus, 0)}</span></div>` : ""}
       <div><span class="muted">Value</span><span>${money(pos.value, a.currency)}</span></div>
       <div><span class="muted">Profit/loss</span><span class="${cls(pos.pl)}">${signed(pos.pl, 2, "")} (${signed(pos.plPct)})</span></div>
       <div><span class="muted">Share of portfolio</span><span>${fmt(pos.weight, 1)}%</span></div>
@@ -557,7 +611,7 @@ function dayBucket(iso) {
 function renderNews() {
   setHeader("News", false);
   if (!state.data) return banners();
-  const rows = positions().rows.filter(r => !r.manual && state.data.assets[r.symbol]);
+  const rows = positions().rows.filter(r => !r.manual && r.symbol && state.data.assets[r.symbol]);
   const syms = [...new Set(rows.map(r => r.symbol))];
   const all = [];
   syms.forEach(sym => (state.data.assets[sym]?.news || []).forEach(n => all.push({ ...n, sym })));
@@ -596,7 +650,7 @@ function renderHoldings() {
     <div class="card"><h2>Stocks and commodities</h2>
     <p class="small muted" style="margin-top:0">Saved only on this phone. Use Yahoo Finance symbols: AAPL, GC=F (gold), NBK.KW (Kuwait), 2222.SR (Saudi). Price is in the asset's currency (Kuwait in KWD). Bought more later? Add another row with the same symbol and its date.</p>`;
   state.holdings.forEach((x, idx) => {
-    if (x.manual) return;
+    if (x.manual || x.div) return;
     h += `<form class="hold-row" data-idx="${idx}">
       <div class="span2"><label>Symbol</label><input name="symbol" list="syms" value="${esc(x.symbol)}" autocapitalize="characters" autocorrect="off" spellcheck="false"></div>
       <div class="span2"><label>Purchase date</label><input name="date" type="date" max="${today()}" value="${esc(x.date || "")}"></div>
@@ -618,9 +672,26 @@ function renderHoldings() {
       <div><label>Current value</label><input name="value" type="number" step="any" min="0" inputmode="decimal" value="${esc(x.value)}"></div>
       <div><label>Currency</label><select name="currency">${MANUAL_CCYS.map(c => `<option ${c === x.currency ? "selected" : ""}>${c}</option>`).join("")}</select></div>
       <button type="button" class="btn danger" data-del="${idx}" aria-label="Remove">✕</button>
+      <div class="span-all"><label>Category</label><select name="category">${MANUAL_CATS.map(c => `<option ${c === (x.category || "Real estate") ? "selected" : ""}>${c}</option>`).join("")}</select></div>
     </form>`;
   });
   h += `<button class="btn ghost" id="add-manual">+ Add manual asset</button></div>
+    <div class="card"><h2>Dividends</h2>
+    <p class="small muted" style="margin-top:0">For Kuwait stocks (works for any stock). Enter bonus shares received, the cash dividend, and the shares you bought with that cash. Your average price adjusts automatically: bonus shares are free and the cash lowers your cost.</p>`;
+  state.holdings.forEach((x, idx) => {
+    if (!x.div) return;
+    h += `<form class="hold-row div-row" data-idx="${idx}">
+      <div><label>Symbol</label><input name="symbol" list="syms" value="${esc(x.symbol)}" autocapitalize="characters" autocorrect="off" spellcheck="false"></div>
+      <div><label>Date</label><input name="date" type="date" max="${today()}" value="${esc(x.date || "")}"></div>
+      <div><label>Bonus shares</label><input name="bonus" type="number" step="any" min="0" inputmode="decimal" value="${esc(x.bonus || 0)}"></div>
+      <div><label>Cash dividend</label><input name="cash" type="number" step="any" min="0" inputmode="decimal" value="${esc(x.cash || 0)}"></div>
+      <div><label>Shares bought with it</label><input name="reinvestQty" type="number" step="any" min="0" inputmode="decimal" value="${esc(x.reinvestQty || 0)}"></div>
+      <div><label>Price paid</label><input name="reinvestPrice" type="number" step="any" min="0" inputmode="decimal" value="${esc(x.reinvestPrice || 0)}"></div>
+      <button type="button" class="btn danger" data-del="${idx}" aria-label="Remove">✕</button>
+    </form>`;
+  });
+  h += `<button class="btn ghost" id="add-div">+ Add dividend</button>
+    <p class="note">Example: 5% bonus on 1,000 shares = 50 bonus shares. Cash is in the stock's currency (KWD for Kuwait).</p></div>
     <div class="btn-row"><button class="btn" id="save">Save</button>
     ${state.isExample ? `<button class="btn ghost" id="clear">Clear test portfolio</button>` : ""}</div>`;
   return h;
@@ -721,8 +792,11 @@ function readForms() {
   document.querySelectorAll("form.hold-row").forEach(f => {
     const i = +f.dataset.idx;
     const el = n => f.elements.namedItem(n).value;
-    state.holdings[i] = f.classList.contains("manual-row")
-      ? { manual: true, name: el("name").trim(), invested: parseFloat(el("invested")) || 0, value: parseFloat(el("value")) || 0, currency: el("currency"), date: el("date") }
+    const nf = k => parseFloat(el(k)) || 0;
+    state.holdings[i] = f.classList.contains("div-row")
+      ? { div: true, symbol: el("symbol").trim().toUpperCase(), date: el("date"), bonus: nf("bonus"), cash: nf("cash"), reinvestQty: nf("reinvestQty"), reinvestPrice: nf("reinvestPrice") }
+      : f.classList.contains("manual-row")
+      ? { manual: true, name: el("name").trim(), invested: parseFloat(el("invested")) || 0, value: parseFloat(el("value")) || 0, currency: el("currency"), date: el("date"), category: el("category") }
       : { symbol: el("symbol").trim().toUpperCase(), qty: parseFloat(el("qty")) || 0, cost: parseFloat(el("cost")) || 0, date: el("date") };
   });
 }
@@ -730,6 +804,7 @@ function readForms() {
 document.addEventListener("click", e => {
   const t = e.target.closest("button, .holding");
   if (t?.dataset.prange) { state.pRange = +t.dataset.prange; render(); return; }
+  if (t?.dataset.alloc) { state.alloc = t.dataset.alloc; render(); return; }
   if (t?.dataset.sort) { state.sort = t.dataset.sort; render(); return; }
   if (t?.dataset.nf) { state.newsFilter = t.dataset.nf; render(); return; }
   if (t?.dataset.open) { state.detail = t.dataset.open; render(); window.scrollTo(0, 0); return; }
@@ -740,9 +815,10 @@ document.addEventListener("click", e => {
   else if (t.matches(".holding")) { state.detail = t.dataset.sym; render(); window.scrollTo(0, 0); }
   else if (t.dataset.range) { state.range = +t.dataset.range; render(); }
   else if (t.id === "add") { readForms(); state.holdings.push({ symbol: "", qty: 0, cost: 0, date: today() }); render(); }
-  else if (t.id === "add-manual") { readForms(); state.holdings.push({ manual: true, name: "", invested: 0, value: 0, currency: "USD", date: today() }); render(); }
+  else if (t.id === "add-div") { readForms(); const kw = state.holdings.find(h => /\.KW$/.test(h.symbol || "")); state.holdings.push({ div: true, symbol: kw?.symbol || "", date: today(), bonus: 0, cash: 0, reinvestQty: 0, reinvestPrice: 0 }); render(); }
+  else if (t.id === "add-manual") { readForms(); state.holdings.push({ manual: true, name: "", invested: 0, value: 0, currency: "USD", date: today(), category: "Real estate" }); render(); }
   else if (t.dataset.del != null) { readForms(); state.holdings.splice(+t.dataset.del, 1); render(); }
-  else if (t.id === "save") { readForms(); state.holdings = state.holdings.filter(h => h.manual ? h.name && (h.value > 0 || h.invested > 0) : h.symbol && h.qty > 0); saveHoldings(); state.tab = "portfolio"; render(); }
+  else if (t.id === "save") { readForms(); state.holdings = state.holdings.filter(h => h.div ? h.symbol && (h.bonus || h.cash || h.reinvestQty) : h.manual ? h.name && (h.value > 0 || h.invested > 0) : h.symbol && h.qty > 0); saveHoldings(); state.tab = "portfolio"; render(); }
   else if (t.id === "clear") { state.holdings = []; saveHoldings(); render(); }
   else if (t.id === "refresh") updatePrices();
   else if (t.id === "cfg-save") {
@@ -753,7 +829,7 @@ document.addEventListener("click", e => {
 });
 
 // Hide news pictures that fail to load
-document.addEventListener("error", e => { if (e.target.classList?.contains("n-img")) e.target.remove(); }, true);
+document.addEventListener("error", e => { if (e.target.classList?.contains("n-img") || e.target.classList?.contains("logo")) e.target.remove(); }, true);
 
 (async function init() {
   loadHoldings();
