@@ -67,6 +67,49 @@ function loadHoldings() {
 function saveHoldings() {
   localStorage.setItem(STORE_KEY, JSON.stringify(state.holdings));
   state.isExample = false;
+  syncPush();
+}
+
+// ---------- private sync (holdings stored on your Cloudflare, locked with your app key) ----------
+const SYNC_KEY = "sync.v1";
+const getSyncKey = () => localStorage.getItem(SYNC_KEY) || "";
+function syncHeaders() { return { Authorization: "Bearer " + getSyncKey(), "Content-Type": "application/json" }; }
+async function syncPull() {
+  if (!getSyncKey()) return false;
+  try {
+    const res = await fetch(getCfg().relay + "/portfolio", { headers: syncHeaders(), cache: "no-store" });
+    if (res.status === 401) { state.syncError = "Sync key not accepted. Open the setup link again."; return false; }
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const doc = await res.json();
+    state.syncError = null; state.syncedAt = doc.updatedAt || null;
+    if (Array.isArray(doc.holdings)) {
+      state.holdings = doc.holdings; state.isExample = false;
+      localStorage.setItem(STORE_KEY, JSON.stringify(doc.holdings));
+      if (doc.plan) localStorage.setItem(PLAN_KEY, JSON.stringify(doc.plan));
+      return true;
+    }
+    if (!state.isExample) syncPush(); // storage empty: upload what this phone has
+  } catch (e) { state.syncError = "Sync failed (" + e.message + "). Using the copy on this phone."; }
+  return false;
+}
+async function syncPush() {
+  if (!getSyncKey()) return;
+  try {
+    const plan = getPlan();
+    const res = await fetch(getCfg().relay + "/portfolio", { method: "PUT", headers: syncHeaders(),
+      body: JSON.stringify({ holdings: state.holdings, plan: plan.example ? null : plan }) });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    state.syncedAt = (await res.json()).updatedAt; state.syncError = null;
+  } catch (e) { state.syncError = "Couldn't save to sync (" + e.message + "). Saved on this phone; will retry next save."; }
+}
+/* Same merge rule as the storage: a stock's rows are replaced, manual assets matched by name, new dividends added. */
+function mergeHoldings(oldList, add) {
+  const syms = new Set(add.filter(h => !h.manual && !h.div).map(h => h.symbol));
+  const names = new Set(add.filter(h => h.manual).map(h => h.name.toLowerCase()));
+  const divKey = h => [h.symbol, h.date, h.bonus, h.cash, h.reinvestQty, h.reinvestPrice].join("|");
+  const oldDivs = new Set(oldList.filter(h => h.div).map(divKey));
+  const kept = oldList.filter(h => h.div ? true : h.manual ? !names.has(h.name.toLowerCase()) : !syms.has(h.symbol));
+  return [...kept, ...add.filter(h => !h.div || !oldDivs.has(divKey(h)))];
 }
 
 // ---------- GitHub settings (for the Update button) ----------
@@ -292,6 +335,7 @@ function setHeader(title, back) {
 function banners() {
   let h = "";
   if (state.error) h += `<div class="banner err">${esc(state.error)}</div>`;
+  if (state.syncError) h += `<div class="banner err">${esc(state.syncError)}</div>`;
   if (state.isExample) h += `<div class="banner"><b>TEST PORTFOLIO.</b> Made-up quantities and buy prices for testing. Prices are real. Enter your own under <b>My holdings</b> when ready.</div>`;
   const errs = Object.keys(state.data?.errors || {});
   if (errs.length) h += `<div class="banner">Latest update failed for: ${esc(errs.join(", "))}. Showing older data for those.</div>`;
@@ -829,7 +873,11 @@ function renderHoldings() {
 function renderSettings() {
   setHeader("Settings", false);
   const c = getCfg();
-  return `<div class="card"><h2>Update button</h2>
+  return `<div class="card"><h2>Private sync</h2>
+    <p class="small muted" style="margin-top:0">${getSyncKey() ? `On. Holdings are stored privately on your Cloudflare and shared between your devices. Claude can add holdings for you.${state.syncedAt ? " Last change: " + esc(ago(state.syncedAt)) + "." : ""}` : "Off. Open the setup link Claude sent you on each device to turn it on."}</p>
+    ${getSyncKey() ? `<div class="btn-row"><button class="btn ghost" id="sync-now">Sync now</button><button class="btn ghost" id="sync-off">Turn off on this device</button></div>` : ""}
+  </div>
+  <div class="card"><h2>Update button</h2>
     <p class="small muted" style="margin-top:0">Update uses the price relay first. The GitHub key is a slower backup (about 1 minute) if the relay fails. Saved only on this phone.</p>
     <label>Price relay address</label><input id="cfg-relay" value="${esc(c.relay)}" placeholder="https://porto-relay.….workers.dev" autocapitalize="off" autocorrect="off">
     <p class="small muted">Fast updates (a few seconds). Already set up for you; only change it if Claude tells you to.</p>
@@ -838,7 +886,7 @@ function renderSettings() {
     <div class="btn-row"><button class="btn" id="cfg-save">Save</button>${c.token ? `<button class="btn ghost" id="cfg-clear">Remove key</button>` : ""}</div>
   </div>
   <div class="card"><h2>Import holdings</h2>
-    <p class="small muted" style="margin-top:0">Paste the import code Claude gives you (or choose the file), then tap Import. It replaces the holdings on this phone. Nothing is uploaded anywhere.</p>
+    <p class="small muted" style="margin-top:0">Usually not needed: Claude adds holdings for you directly. Use this only to load a code or backup yourself.</p>
     <textarea id="imp-text" rows="4" placeholder='{"version":1,"holdings":[...]}' autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
     <div class="btn-row"><label class="btn ghost file-btn">Choose file<input type="file" id="imp-file" accept=".json,application/json,text/plain" hidden></label>
       <button class="btn" id="imp-check">Import</button></div>
@@ -876,8 +924,8 @@ function importPreview(text) {
     const n = k => r.holdings.filter(k).length;
     box.innerHTML = `<div class="banner" style="margin-top:10px">Found <b>${n(h => !h.manual && !h.div)}</b> stocks/commodities, <b>${n(h => h.manual)}</b> manual assets, <b>${n(h => h.div)}</b> dividends${r.plan ? " and a plan" : ""}.
       <ul class="tight small">${r.holdings.slice(0, 40).map(h => `<li>${h.div ? `Dividend ${esc(h.symbol)} ${esc(h.date)}` : h.manual ? `${esc(h.name)} · ${money(h.value, h.currency)}` : `${esc(h.symbol)} · ${fmt(h.qty, h.qty % 1 ? 4 : 0)} @ ${esc(h.cost)}${h.date ? " · " + esc(h.date) : ""}`}</li>`).join("")}</ul>
-      This replaces the ${state.isExample ? "test portfolio" : state.holdings.length + " entries now on this phone"}.
-      <div class="btn-row"><button class="btn" id="imp-go">Yes, replace</button><button class="btn ghost" id="imp-cancel">Cancel</button></div></div>`;
+      ${state.isExample ? "This replaces the test portfolio." : "These are added to your holdings. A stock already there gets the new position; everything else stays."}
+      <div class="btn-row"><button class="btn" id="imp-go">${state.isExample ? "Yes, replace" : "Add to my holdings"}</button><button class="btn ghost" id="imp-cancel">Cancel</button></div></div>`;
   } catch (e) { state.pendingImport = null; box.innerHTML = `<div class="banner err" style="margin-top:10px">${esc(e.message)}</div>`; }
 }
 
@@ -975,11 +1023,14 @@ function readForms() {
 document.addEventListener("click", e => {
   const t = e.target.closest("button, .holding, .al-row.cat");
   if (t?.dataset.prange) { state.pRange = +t.dataset.prange; render(); return; }
+  if (t?.id === "sync-now") { syncPull().then(ok => { setStatus(state.syncError || (ok ? "Synced." : "Up to date."), state.syncError ? "err" : "ok"); render(); setTimeout(() => setStatus(""), 3000); }); return; }
+  if (t?.id === "sync-off") { localStorage.removeItem(SYNC_KEY); state.syncedAt = null; render(); return; }
   if (t?.id === "imp-check") { importPreview($("#imp-text").value.trim()); return; }
   if (t?.id === "imp-cancel") { state.pendingImport = null; $("#imp-preview").innerHTML = ""; return; }
   if (t?.id === "imp-go" && state.pendingImport) {
-    state.holdings = state.pendingImport.holdings; saveHoldings();
+    state.holdings = state.isExample ? state.pendingImport.holdings : mergeHoldings(state.holdings, state.pendingImport.holdings);
     if (state.pendingImport.plan) localStorage.setItem(PLAN_KEY, JSON.stringify(state.pendingImport.plan));
+    saveHoldings();
     state.pendingImport = null; state.tab = "portfolio"; render(); window.scrollTo(0, 0);
     setStatus("Holdings imported. Getting latest prices…", "ok"); updatePrices(); return;
   }
@@ -989,13 +1040,13 @@ document.addEventListener("click", e => {
     setTimeout(() => setStatus(""), 5000); return;
   }
   if (t?.dataset.cat) { state.allocOpen = state.allocOpen === t.dataset.cat ? null : t.dataset.cat; render(); return; }
-  if (t?.id === "plan-save") { localStorage.setItem(PLAN_KEY, JSON.stringify(readPlanForm())); setStatus("Plan saved.", "ok"); setTimeout(() => setStatus(""), 3000); render(); return; }
+  if (t?.id === "plan-save") { localStorage.setItem(PLAN_KEY, JSON.stringify(readPlanForm())); syncPush(); setStatus("Plan saved.", "ok"); setTimeout(() => setStatus(""), 3000); render(); return; }
   if (t?.id === "plan-actual") {
     const by = catTotals(positions().rows), tot = Object.values(by).reduce((s, c) => s + c.usd, 0), cur = readPlanForm();
     PLAN_CATS.forEach(c => cur.targets[c] = tot ? Math.round((by[c]?.usd || 0) / tot * 1000) / 10 : 0);
     const diff = Math.round((100 - PLAN_CATS.reduce((s, c) => s + cur.targets[c], 0)) * 10) / 10; // fix rounding so it sums to 100
     const big = PLAN_CATS.reduce((m, c) => cur.targets[c] > cur.targets[m] ? c : m, PLAN_CATS[0]); cur.targets[big] = Math.round((cur.targets[big] + diff) * 10) / 10;
-    localStorage.setItem(PLAN_KEY, JSON.stringify(cur)); render(); return;
+    localStorage.setItem(PLAN_KEY, JSON.stringify(cur)); syncPush(); render(); return;
   }
   if (t?.dataset.alloc) { state.alloc = t.dataset.alloc; render(); return; }
   if (t?.dataset.sort) { state.sort = t.dataset.sort; render(); return; }
@@ -1034,11 +1085,16 @@ document.addEventListener("change", e => {
 document.addEventListener("error", e => { if (e.target.classList?.contains("n-img") || e.target.classList?.contains("logo")) e.target.remove(); }, true);
 
 (async function init() {
+  const m = location.hash.match(/key=([A-Za-z0-9_-]{20,})/);
+  if (m) { localStorage.setItem(SYNC_KEY, m[1]); history.replaceState(null, "", location.pathname); }
   loadHoldings();
   render();
+  const pulled = syncPull();
   await loadData();
+  if (await pulled) setStatus("Synced your holdings.", "ok"), setTimeout(() => setStatus(""), 3000);
   render();
+  if (m && getSyncKey()) updatePrices();
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
   // Refresh data when the app comes back to the foreground
-  document.addEventListener("visibilitychange", async () => { if (!document.hidden) { await loadData(); render(); } });
+  document.addEventListener("visibilitychange", async () => { if (!document.hidden) { await Promise.all([loadData(), syncPull()]); render(); } });
 })();

@@ -1,0 +1,54 @@
+name: Set up private holdings storage (run once)
+
+# Creates the private storage (Cloudflare KV) and an encryption key pair.
+# The private key goes straight into Cloudflare as a secret; only the public key is saved here.
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER: npx --yes wrangler@4.176.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Create storage if needed
+        working-directory: worker
+        run: |
+          find_id() { $WRANGLER kv namespace list 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const a=JSON.parse(s.slice(s.indexOf("[")));const n=a.find(x=>x.title.includes("porto-portfolio"));console.log(n?n.id:"")})'; }
+          ID=$(find_id)
+          if [ -z "$ID" ]; then $WRANGLER kv namespace create porto-portfolio > /dev/null; ID=$(find_id); fi
+          if [ -z "$ID" ]; then echo "Could not create storage"; exit 1; fi
+          echo "Storage id: $ID"
+          if ! grep -q kv_namespaces wrangler.toml; then
+            printf '\n[[kv_namespaces]]\nbinding = "PORTFOLIO"\nid = "%s"\n' "$ID" >> wrangler.toml
+          fi
+          cat wrangler.toml
+      - name: Deploy relay with storage
+        working-directory: worker
+        run: $WRANGLER deploy
+      - name: Create encryption keys if needed
+        working-directory: worker
+        run: |
+          if [ ! -f admin_public.pem ]; then
+            openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out /tmp/priv.pem 2>/dev/null
+            openssl pkey -in /tmp/priv.pem -pubout -out admin_public.pem
+            $WRANGLER secret put ADMIN_PRIVATE_KEY < /tmp/priv.pem
+            shred -u /tmp/priv.pem
+          fi
+      - name: Save storage id and public key
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add worker/wrangler.toml worker/admin_public.pem
+          git diff --cached --quiet || git commit -m "Set up private holdings storage"
+          git pull --rebase
+          git push

@@ -1,0 +1,30 @@
+name: Update holdings (Claude)
+
+# Claude sends encrypted holdings here; this passes them to the private storage.
+# The payload is encrypted with worker/admin_public.pem, so it is unreadable in this public repo.
+# The storage only accepts it with a GitHub-signed token proving it came from this workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      payload:
+        description: "Encrypted update"
+        required: true
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send to private storage
+        env:
+          PAYLOAD: ${{ inputs.payload }}
+        run: |
+          TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=porto-relay" | jq -r .value)
+          jq -n --arg p "$PAYLOAD" '{payload:$p}' > /tmp/body.json
+          code=$(curl -s -o /tmp/out.json -w "%{http_code}" -X POST https://porto-relay.abdulwahabma-99.workers.dev/admin \
+            -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" --data @/tmp/body.json)
+          cat /tmp/out.json; echo
+          [ "$code" = "200" ]
