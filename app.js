@@ -21,7 +21,7 @@ const EXAMPLE_HOLDINGS = [
   { manual: true, name: "Stake property (example)", invested: 2000, value: 2150, currency: "USD" },
 ];
 
-const state = { data: null, holdings: [], isExample: false, tab: "portfolio", detail: null, range: 260, error: null, busy: false };
+const state = { data: null, holdings: [], isExample: false, tab: "portfolio", detail: null, range: 260, error: null, busy: false, pRange: 63, sort: "value", newsFilter: "ALL" };
 
 // ---------- helpers ----------
 const $ = sel => document.querySelector(sel);
@@ -266,49 +266,176 @@ function badge(action) {
   return `<span class="badge ${icon ? action : "NA"}">${icon || ""} ${esc(action)}</span>`;
 }
 
+// ---------- portfolio history (for the big chart) ----------
+/* Value of today's holdings over time, using each asset's daily closes and today's exchange rates. */
+function portfolioSeries(p) {
+  const fx = state.data?.fx || { USD: 1 };
+  const rows = p.rows.filter(r => !r.manual && !r.missing && r.a?.history && fx[r.a.currency] != null);
+  const manualUsd = p.rows.filter(r => r.manual).reduce((s, r) => s + (r.valueUsd || 0), 0);
+  if (!rows.length) return null;
+  const start = rows.map(r => r.a.history.dates[0]).sort().pop(); // first day all holdings have prices
+  const dates = [...new Set(rows.flatMap(r => r.a.history.dates))].filter(d => d >= start).sort();
+  const maps = rows.map(r => { const m = new Map(); r.a.history.dates.forEach((d, i) => m.set(d, r.a.history.close[i])); return m; });
+  const lastVal = rows.map(() => null);
+  const values = dates.map(d => {
+    let v = manualUsd;
+    rows.forEach((r, i) => { const c = maps[i].get(d); if (c != null) lastVal[i] = c; v += (lastVal[i] ?? 0) * r.qty * fx[r.a.currency]; });
+    return v;
+  });
+  return { dates, values };
+}
+
+const RANGES = [[5, "1W"], [21, "1M"], [63, "3M"], [126, "6M"], [252, "1Y"], [9999, "ALL"]];
+
+/* Area chart with a touch crosshair. el: container, dates/values: arrays. */
+function drawArea(el, dates, values, fmtVal) {
+  const n = values.length; if (n < 2) { el.innerHTML = ""; return; }
+  const up = values[n - 1] >= values[0];
+  const col = up ? "var(--good)" : "var(--bad)";
+  let lo = Math.min(...values), hi = Math.max(...values); const pad = (hi - lo) * 0.08 || hi * 0.01 || 1; lo -= pad; hi += pad;
+  const W = 360, H = 170, T = 6, B = 6;
+  const x = i => W * i / (n - 1), y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  const line = values.map((v, i) => (i ? "L" : "M") + x(i).toFixed(1) + "," + y(v).toFixed(1)).join("");
+  const gid = "g" + Math.random().toString(36).slice(2, 7);
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" class="area" role="img" aria-label="Portfolio value chart">
+    <defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${col}" stop-opacity=".35"/><stop offset="1" stop-color="${col}" stop-opacity="0"/></linearGradient></defs>
+    <line x1="0" x2="${W}" y1="${y(values[0])}" y2="${y(values[0])}" stroke="var(--text-2)" stroke-width="1" stroke-dasharray="2 4" vector-effect="non-scaling-stroke" opacity=".5"/>
+    <path d="${line}L${W},${H}L0,${H}Z" fill="url(#${gid})"/>
+    <path d="${line}" fill="none" stroke="${col}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
+    <line class="xh" y1="0" y2="${H}" stroke="var(--text-2)" stroke-width="1" vector-effect="non-scaling-stroke" visibility="hidden"/>
+  </svg><div class="dot" hidden></div><div class="tip"></div>`;
+  const svg = el.querySelector("svg"), xh = el.querySelector(".xh"), tip = el.querySelector(".tip"), dot = el.querySelector(".dot");
+  const move = ev => {
+    const pt = ev.touches ? ev.touches[0] : ev, r = svg.getBoundingClientRect();
+    const i = Math.max(0, Math.min(n - 1, Math.round((pt.clientX - r.left) / r.width * (n - 1))));
+    xh.setAttribute("x1", x(i)); xh.setAttribute("x2", x(i)); xh.setAttribute("visibility", "visible");
+    const px = x(i) / W * r.width, py = y(values[i]) / H * r.height;
+    dot.hidden = false; dot.style.left = px + "px"; dot.style.top = py + "px"; dot.style.background = col;
+    const chg = (values[i] / values[0] - 1) * 100;
+    tip.innerHTML = `<b>${esc(fmtVal(values[i]))}</b> <span class="${cls(chg)}">${signed(chg)}</span><br><span class="muted">${esc(dates[i])}</span>`;
+    tip.style.display = "block";
+    tip.style.left = Math.max(0, Math.min(r.width - tip.offsetWidth, px - tip.offsetWidth / 2)) + "px";
+  };
+  const hide = () => { xh.setAttribute("visibility", "hidden"); tip.style.display = "none"; dot.hidden = true; };
+  svg.addEventListener("pointermove", move); svg.addEventListener("pointerdown", move); svg.addEventListener("pointerleave", hide);
+  svg.addEventListener("touchmove", move, { passive: true }); svg.addEventListener("touchend", hide);
+}
+
+function sparkline(close, n = 30) {
+  const v = (close || []).slice(-n).filter(x => x != null); if (v.length < 2) return "";
+  const lo = Math.min(...v), hi = Math.max(...v), W = 64, H = 26;
+  const pts = v.map((p, i) => `${(W * i / (v.length - 1)).toFixed(1)},${(2 + (H - 4) * (1 - (p - lo) / ((hi - lo) || 1))).toFixed(1)}`).join(" ");
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="${v[v.length - 1] >= v[0] ? "var(--good)" : "var(--bad)"}" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
+}
+
+const AVATAR_COLORS = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
+function avatar(label, key) {
+  let h = 0; for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const txt = label.replace(/[=^].*$/, "").replace(/\..*$/, "").slice(0, 4);
+  return `<span class="avatar" style="background:${AVATAR_COLORS[h % AVATAR_COLORS.length]}">${esc(txt)}</span>`;
+}
+function displaySym(r) { return r.manual ? r.name : ({ "GC=F": "GOLD", "CL=F": "OIL", "SI=F": "SILVER" })[r.symbol] || r.symbol.replace(/\.KW$/, ""); }
+
+// Allocation donut: top 5 holdings + Other (a donut with many slices is unreadable)
+const DONUT_COLORS = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#9887ef"];
+function donut(rows) {
+  const items = rows.filter(r => r.weight).sort((a, b) => b.weight - a.weight);
+  const k = items.length <= 6 ? 6 : 5; // show up to 6 directly, otherwise top 5 + Other
+  const top = items.slice(0, k).map((r, i) => ({ label: displaySym(r), w: r.weight, c: DONUT_COLORS[i] }));
+  const rest = items.slice(k).reduce((s, r) => s + r.weight, 0);
+  if (rest > 0) top.push({ label: "Other", w: rest, c: "#6b6b6b" });
+  const R = 42, C = 2 * Math.PI * R; let off = 0;
+  const arcs = top.map(t => {
+    const len = C * t.w / 100, gap = top.length > 1 ? 2 : 0;
+    const s = `<circle r="${R}" cx="60" cy="60" fill="none" stroke="${t.c}" stroke-width="16" stroke-dasharray="${Math.max(len - gap, 0)} ${C}" stroke-dashoffset="${-off}" transform="rotate(-90 60 60)"><title>${esc(t.label)} ${fmt(t.w, 1)}%</title></circle>`;
+    off += len; return s;
+  }).join("");
+  return `<div class="donut-wrap"><svg viewBox="0 0 120 120" class="donut" role="img" aria-label="Allocation">${arcs}
+      <text x="60" y="57" text-anchor="middle" class="donut-n">${items.length}</text><text x="60" y="72" text-anchor="middle" class="donut-l">assets</text></svg>
+    <div class="donut-legend">${top.map(t => `<div><i style="background:${t.c}"></i><span>${esc(t.label)}</span><b class="num">${fmt(t.w, 1)}%</b></div>`).join("")}</div></div>`;
+}
+
 function renderPortfolio() {
   setHeader("Portfolio", false);
   if (!state.data) return banners() + `<div class="card muted">Loading…</div>`;
   const p = positions();
+  const series = portfolioSeries(p);
   let h = banners();
-  h += `<div class="card hero">
-    <div class="muted small">Total value (USD)</div>
+  // hero + chart
+  let rangeChg = null, rangeAbs = null;
+  if (series) {
+    const n = Math.min(state.pRange, series.values.length - 1);
+    const v = series.values.slice(-n - 1);
+    rangeAbs = v[v.length - 1] - v[0]; rangeChg = (v[v.length - 1] / v[0] - 1) * 100;
+  }
+  const rlabel = RANGES.find(r => r[0] === state.pRange)?.[1] || "";
+  h += `<section class="hero2">
+    <div class="muted small">Total balance · USD</div>
     <div class="big num">${money(p.totalUsd)}</div>
-    <div class="row num">
-      <span>Today: <b class="${cls(p.dayUsd)}">${signed(p.dayUsd, 2, "")} (${signed(p.dayPct)})</b></span>
-      <span>Total P/L: <b class="${cls(p.plUsd)}">${signed(p.plUsd, 2, "")} (${signed(p.plPct)})</b></span>
-    </div></div>`;
+    <div class="chips num">
+      <span class="pill ${cls(p.dayUsd)}">${p.dayUsd >= 0 ? "▲" : "▼"} ${signed(p.dayUsd, 2, "")} (${signed(p.dayPct)}) today</span>
+      ${rangeChg != null && state.pRange !== 1 ? `<span class="pill ghost ${cls(rangeAbs)}">${signed(rangeChg)} ${esc(rlabel)}</span>` : ""}
+    </div>
+    <div class="chart-wrap pchart" id="pchart"></div>
+    <div class="ranges seg">${RANGES.map(([n, l]) => `<button data-prange="${n}" class="${state.pRange === n ? "on" : ""}">${l}</button>`).join("")}</div>
+    ${series ? `<p class="note" style="margin:6px 2px 0">Value of your current holdings over time, at today's exchange rates.</p>` : ""}
+  </section>`;
 
-  for (const r of p.rows) {
+  // stat tiles
+  const sig = { BUY: 0, HOLD: 0, SELL: 0 };
+  p.rows.forEach(r => { if (r.a?.signal && sig[r.a.signal.action] != null) sig[r.a.signal.action]++; });
+  h += `<div class="tiles">
+    <div class="tile"><div class="muted small">Total profit</div><div class="num ${cls(p.plUsd)}"><b>${signed(p.plUsd, 0, "")}</b></div><div class="small num ${cls(p.plPct)}">${signed(p.plPct)}</div></div>
+    <div class="tile"><div class="muted small">Invested</div><div class="num"><b>${money(p.costUsd)}</b></div><div class="small muted">cost basis</div></div>
+    <div class="tile"><div class="muted small">Signals</div><div class="sigs"><span class="up">▲${sig.BUY}</span><span class="warn">■${sig.HOLD}</span><span class="down">▼${sig.SELL}</span></div><div class="small muted">buy · hold · sell</div></div>
+  </div>`;
+
+  // movers
+  const movers = p.rows.filter(r => !r.manual && r.a?.dayChangePct != null).sort((a, b) => b.a.dayChangePct - a.a.dayChangePct);
+  if (movers.length >= 2) {
+    h += `<h2 class="sec">Today's movers</h2><div class="movers">${movers.map(r => `
+      <button class="mover" data-open="${esc(r.symbol)}">${avatar(displaySym(r), r.symbol)}<span class="m-sym">${esc(displaySym(r))}</span>
+      <span class="m-chg num ${cls(r.a.dayChangePct)}">${signed(r.a.dayChangePct)}</span></button>`).join("")}</div>`;
+  }
+
+  // holdings list
+  const sorters = { value: (a, b) => (b.valueUsd || 0) - (a.valueUsd || 0), today: (a, b) => (b.a?.dayChangePct ?? -1e9) - (a.a?.dayChangePct ?? -1e9), pl: (a, b) => (b.plPct ?? -1e9) - (a.plPct ?? -1e9) };
+  const rows = [...p.rows].sort(sorters[state.sort] || sorters.value);
+  h += `<div class="sec-row"><h2 class="sec">Holdings</h2><div class="seg small-seg">${[["value", "Value"], ["today", "Today"], ["pl", "P/L"]].map(([k, l]) => `<button data-sort="${k}" class="${state.sort === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
+    <div class="list">`;
+  for (const r of rows) {
     if (r.manual) {
-      h += `<div class="card holding manual">
-        <div><div class="sym">${esc(r.name)}</div><div class="name">Entered manually</div></div>
-        <div class="right num"><div>${money(r.value, r.currency)}</div></div>
-        <div class="meta num"><span>Invested ${money(r.invested, r.currency)} · <span class="${cls(r.pl)}">${signed(r.plPct)}</span></span><span class="badge NA">MANUAL</span></div>
-      </div>`;
+      h += `<div class="row holding manual">${avatar(r.name.slice(0, 2).toUpperCase(), r.name)}
+        <div class="r-main"><div class="r-sym">${esc(r.name)}</div><div class="r-sub">Manual · invested ${money(r.invested, r.currency)}</div></div>
+        <div class="r-spark"><span class="badge NA">MANUAL</span></div>
+        <div class="r-right num"><div>${money(r.value, r.currency)}</div><div class="small ${cls(r.pl)}">${signed(r.plPct)}</div></div></div>`;
       continue;
     }
     if (r.missing) {
-      h += `<div class="card"><b>${esc(r.symbol)}</b> <span class="muted small">No prices yet. Tap Update to fetch them.</span></div>`;
+      h += `<div class="row">${avatar(r.symbol, r.symbol)}<div class="r-main"><div class="r-sym">${esc(r.symbol)}</div><div class="r-sub">No prices yet. Tap Update.</div></div></div>`;
       continue;
     }
-    h += `<div class="card holding" data-sym="${esc(r.symbol)}">
-      <div><div class="sym">${esc(r.symbol)}</div><div class="name">${esc(r.a.name)}</div></div>
-      <div class="right num"><div>${money(r.a.price, r.a.currency)}</div>
-        <div class="small ${cls(r.a.dayChangePct)}">${signed(r.a.dayChangePct)}</div></div>
-      <div class="meta num"><span>${fmt(r.qty, r.qty % 1 ? 4 : 0)} units · ${money(r.value, r.a.currency)} ·
-        <span class="${cls(r.pl)}">${signed(r.plPct)}</span></span>${badge(r.a.signal.action)}</div>
+    h += `<div class="row holding" data-sym="${esc(r.symbol)}">${avatar(displaySym(r), r.symbol)}
+      <div class="r-main"><div class="r-sym">${esc(displaySym(r))} ${badgeMini(r.a.signal.action)}</div><div class="r-sub">${fmt(r.qty, r.qty % 1 ? 4 : 0)} · ${money(r.value, r.a.currency)}</div></div>
+      <div class="r-spark">${sparkline(r.a.history.close)}</div>
+      <div class="r-right num"><div>${money(r.a.price, r.a.currency)}</div><div class="chg ${cls(r.a.dayChangePct)}">${signed(r.a.dayChangePct)}</div></div>
     </div>`;
   }
+  h += `</div>`;
 
-  const withW = p.rows.filter(r => r.weight != null).sort((a, b) => b.weight - a.weight);
-  if (withW.length) {
-    h += `<div class="card"><h2>Allocation</h2>` + withW.map(r =>
-      `<div class="alloc-row"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.manual ? r.name : r.symbol)}</span><div class="alloc-bar"><span style="width:${r.weight.toFixed(1)}%"></span></div>
-       <span class="num" style="text-align:right">${fmt(r.weight, 1)}%</span></div>`).join("") + `</div>`;
-  }
-  h += `<p class="note">Prices: ${esc(state.data.source)}, latest as of ${esc(lastClose())}. They refresh automatically after the Kuwait and US market closes, or when you tap Update. Tap a holding for details.</p>`;
+  if (p.rows.some(r => r.weight)) h += `<h2 class="sec">Allocation</h2><div class="card">${donut(p.rows)}</div>`;
+  h += `<p class="note">Prices: ${esc(state.data.source)}, latest as of ${esc(lastClose())}. Auto-refresh after the Kuwait and US closes, or tap Update.</p>`;
   return h;
+}
+function badgeMini(action) {
+  const m = { BUY: ["up", "BUY"], SELL: ["down", "SELL"], HOLD: ["warn", "HOLD"] }[action];
+  return m ? `<span class="mini ${m[0]}">${m[1]}</span>` : "";
+}
+function drawPortfolioChart() {
+  const el = $("#pchart"); if (!el) return;
+  const s = portfolioSeries(positions()); if (!s) { el.innerHTML = `<p class="muted small">Chart appears once prices load.</p>`; return; }
+  const n = Math.min(state.pRange, s.values.length - 1);
+  drawArea(el, s.dates.slice(-n - 1), s.values.slice(-n - 1), v => money(v));
 }
 
 function renderDetail(sym) {
@@ -321,7 +448,8 @@ function renderDetail(sym) {
   if (a.stale) h += `<div class="banner">This data is from an earlier update (latest fetch failed).</div>`;
 
   h += `<div class="card">
-    <div class="muted small">${esc(a.name)}${a.sector ? " · " + esc(a.sector) : ""}</div>
+    <div style="display:flex;gap:10px;align-items:center;margin-bottom:6px">${avatar(displaySym({ symbol: sym }), sym)}
+      <div style="min-width:0"><div style="font-weight:700">${esc(a.name)}</div><div class="muted small">${esc(sym)}${a.sector ? " · " + esc(a.sector) : ""}</div></div></div>
     <div style="display:flex;justify-content:space-between;align-items:baseline">
       <div style="font-size:26px;font-weight:700" class="num">${money(a.price, a.currency)}</div>
       <div class="num ${cls(a.dayChangePct)}">${signed(a.dayChangePct)}</div>
@@ -330,7 +458,7 @@ function renderDetail(sym) {
     <div class="ranges" style="margin-top:10px">${[[21, "1M"], [63, "3M"], [126, "6M"], [260, "1Y"]].map(([n, l]) =>
       `<button data-range="${n}" class="${state.range === n ? "on" : ""}">${l}</button>`).join("")}</div>
     <div class="chart-wrap" id="chart"></div>
-    <div class="legend"><span><i style="background:var(--series-1)"></i>Price</span>
+    <div class="legend"><span><i style="background:${a.dayChangePct >= 0 ? "var(--good)" : "var(--bad)"}"></i>Price</span>
       <span><i style="background:var(--series-2)"></i>50-day average</span>
       <span><i style="background:var(--series-3)"></i>200-day average</span></div>
   </div>`;
@@ -379,24 +507,56 @@ function renderDetail(sym) {
 
 function newsList(items, withSym) {
   return (items || []).map(n => {
-    const u = safeUrl(n.url);
-    const title = u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(n.title)}</a>` : `<b>${esc(n.title)}</b>`;
-    return `<div class="news-item">${withSym ? `<span class="small muted">${esc(withSym(n))} · </span>` : ""}${title}
-      <div class="small muted">${esc(n.publisher || "")}${n.time ? " · " + esc(ago(n.time)) : ""}</div>
-      ${n.summary ? `<p>${esc(n.summary)}</p>` : ""}</div>`;
+    const u = safeUrl(n.url), th = safeUrl(n.thumb);
+    const inner = `<div class="n-body">
+        <div class="n-meta">${withSym ? `<span class="tag">${esc(withSym(n))}</span>` : ""}<span>${esc(n.publisher || "")}</span>${n.time ? `<span>· ${esc(ago(n.time))}</span>` : ""}</div>
+        <div class="n-title">${esc(n.title)}</div>
+        ${n.summary ? `<div class="n-sum">${esc(n.summary)}</div>` : ""}
+      </div>${th ? `<img class="n-img" src="${esc(th)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}`;
+    return u ? `<a class="news-card" href="${esc(u)}" target="_blank" rel="noopener">${inner}</a>` : `<div class="news-card">${inner}</div>`;
   }).join("");
+}
+
+function dayBucket(iso) {
+  const t = new Date(iso); if (isNaN(t)) return "Earlier";
+  const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+  const diff = (d0 - new Date(t.getFullYear(), t.getMonth(), t.getDate())) / 864e5;
+  return diff <= 0 ? "Today" : diff === 1 ? "Yesterday" : diff < 7 ? "This week" : "Earlier";
 }
 
 function renderNews() {
   setHeader("News", false);
   if (!state.data) return banners();
-  const syms = [...new Set(state.holdings.filter(h => !h.manual).map(h => h.symbol))];
+  const rows = positions().rows.filter(r => !r.manual && state.data.assets[r.symbol]);
+  const syms = [...new Set(rows.map(r => r.symbol))];
   const all = [];
   syms.forEach(sym => (state.data.assets[sym]?.news || []).forEach(n => all.push({ ...n, sym })));
-  all.sort((a, b) => new Date(b.time || 0) - new Date(a.time || 0));
-  const seen = new Set();
-  const uniq = all.filter(n => !seen.has(n.title) && seen.add(n.title));
-  return banners() + `<div class="card"><h2>Latest on your holdings</h2>${newsList(uniq.slice(0, 40), n => n.sym) || '<p class="muted">No news.</p>'}</div>`;
+  // the same story often appears under several tickers: keep one copy, list all its tickers
+  const byTitle = new Map();
+  all.forEach(n => { const k = n.title; if (byTitle.has(k)) byTitle.get(k).syms.push(n.sym); else byTitle.set(k, { ...n, syms: [n.sym] }); });
+  let items = [...byTitle.values()].sort((a, b) => new Date(b.time || 0) - new Date(a.time || 0));
+  const counts = {}; items.forEach(n => n.syms.forEach(s => counts[s] = (counts[s] || 0) + 1));
+  if (state.newsFilter !== "ALL") items = items.filter(n => n.syms.includes(state.newsFilter));
+  const label = s => displaySym({ symbol: s });
+
+  let h = banners() + `<div class="filters">
+    <button data-nf="ALL" class="${state.newsFilter === "ALL" ? "on" : ""}">All <span class="cnt">${byTitle.size}</span></button>
+    ${syms.map(s => `<button data-nf="${esc(s)}" class="${state.newsFilter === s ? "on" : ""}">${esc(label(s))} <span class="cnt">${counts[s] || 0}</span></button>`).join("")}
+  </div>`;
+  if (state.newsFilter !== "ALL") {
+    const a = state.data.assets[state.newsFilter];
+    if (a?.price != null) h += `<div class="news-head row holding" data-sym="${esc(a.symbol)}">${avatar(label(a.symbol), a.symbol)}
+      <div class="r-main"><div class="r-sym">${esc(a.name)}</div><div class="r-sub">${esc(a.signal?.action || "")} · score ${a.signal?.score ?? "–"}</div></div>
+      <div class="r-right num"><div>${money(a.price, a.currency)}</div><div class="chg ${cls(a.dayChangePct)}">${signed(a.dayChangePct)}</div></div></div>`;
+  }
+  if (!items.length) return h + `<div class="card muted">No recent news${state.newsFilter !== "ALL" ? " for this holding (Yahoo has little news for some markets, e.g. Kuwait)" : ""}.</div>`;
+  const groups = {};
+  items.slice(0, 60).forEach(n => (groups[dayBucket(n.time)] ||= []).push(n));
+  for (const g of ["Today", "Yesterday", "This week", "Earlier"]) {
+    if (!groups[g]) continue;
+    h += `<h2 class="sec">${g}</h2><div class="news-list">${newsList(groups[g], n => n.syms.map(label).join(" · "))}</div>`;
+  }
+  return h + `<p class="note">Headlines from Yahoo Finance for the assets you hold. Tap to read the full article.</p>`;
 }
 
 function renderHoldings() {
@@ -481,11 +641,17 @@ function drawChart() {
   ticks.forEach(t => { svg += `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" stroke="var(--grid)" stroke-width="1"/>
     <text x="${W - R + 4}" y="${y(t) + 4}" font-size="10" fill="var(--text-2)">${fmt(t, t >= 1000 ? 0 : t < 10 ? 3 : 2)}</text>`; });
   [0, n - 1].forEach((idx, j) => svg += `<text x="${x(idx)}" y="${Ht - 5}" font-size="10" fill="var(--text-2)" text-anchor="${j ? "end" : "start"}">${esc(dates[idx])}</text>`);
-  series.slice().reverse().forEach(s => svg += `<path d="${path(s.v)}" fill="none" stroke="${s.c}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`);
+  const pv = series[0].v, firstI = pv.findIndex(v => v != null);
+  const upC = pv[pv.length - 1] >= pv[firstI] ? "var(--good)" : "var(--bad)";
+  series[0].c = upC;
+  svg += `<defs><linearGradient id="dg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${upC}" stop-opacity=".3"/><stop offset="1" stop-color="${upC}" stop-opacity="0"/></linearGradient></defs>
+    <path d="${path(pv)}L${x(n - 1)},${Ht - B}L${x(firstI)},${Ht - B}Z" fill="url(#dg)"/>`;
+  series.slice().reverse().forEach(s => svg += `<path d="${path(s.v)}" fill="none" stroke="${s.c}" stroke-width="${s.k === "close" ? 2 : 1.5}" stroke-linejoin="round" stroke-linecap="round" ${s.k === "close" ? "" : 'stroke-dasharray="4 3" opacity=".9"'}/>`);
   svg += `<line id="xh" y1="${T}" y2="${Ht - B}" stroke="var(--text-2)" stroke-width="1" visibility="hidden"/>
-    <circle id="xd" r="4" fill="var(--series-1)" stroke="var(--surface)" stroke-width="2" visibility="hidden"/>
+    <circle id="xd" r="4" fill="${upC}" stroke="var(--surface)" stroke-width="2" visibility="hidden"/>
     <rect id="hit" x="0" y="0" width="${W}" height="${Ht}" fill="transparent"/></svg><div class="tip" id="tip"></div>`;
   el.innerHTML = svg;
+  const lg = document.querySelector(".legend i"); if (lg) lg.style.background = upC;
 
   const svgEl = el.querySelector("svg"), tip = $("#tip"), xh = $("#xh"), xd = $("#xd");
   const move = ev => {
@@ -516,6 +682,7 @@ function render() {
   else view.innerHTML = ({ portfolio: renderPortfolio, news: renderNews, holdings: renderHoldings, settings: renderSettings })[state.tab]();
   document.querySelectorAll(".tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === state.tab && !state.detail));
   if (state.detail && state.data?.assets?.[state.detail]?.history) drawChart();
+  if (!state.detail && state.tab === "portfolio") drawPortfolioChart();
 }
 
 function readForms() {
@@ -529,6 +696,10 @@ function readForms() {
 
 document.addEventListener("click", e => {
   const t = e.target.closest("button, .holding");
+  if (t?.dataset.prange) { state.pRange = +t.dataset.prange; render(); return; }
+  if (t?.dataset.sort) { state.sort = t.dataset.sort; render(); return; }
+  if (t?.dataset.nf) { state.newsFilter = t.dataset.nf; render(); return; }
+  if (t?.dataset.open) { state.detail = t.dataset.open; render(); window.scrollTo(0, 0); return; }
   if (!t) return;
   if (t.matches(".tabs button")) { state.tab = t.dataset.tab; state.detail = null; render(); window.scrollTo(0, 0); }
   else if (t.id === "back") { state.detail = null; render(); }
@@ -547,6 +718,9 @@ document.addEventListener("click", e => {
   }
   else if (t.id === "cfg-clear") { const c = getCfg(); localStorage.setItem(CFG_KEY, JSON.stringify({ relay: c.relay, repo: c.repo, token: "" })); render(); }
 });
+
+// Hide news pictures that fail to load
+document.addEventListener("error", e => { if (e.target.classList?.contains("n-img")) e.target.remove(); }, true);
 
 (async function init() {
   loadHoldings();

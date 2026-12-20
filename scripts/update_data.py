@@ -54,8 +54,16 @@ def parse_news(items, limit=6):
             when = dt.datetime.fromtimestamp(when, dt.timezone.utc).isoformat()
         if url and not str(url).startswith("https://"):
             url = None
+        thumb = None
+        t = c.get("thumbnail") or {}
+        for r in t.get("resolutions") or []:
+            if r.get("tag") == "170x128":
+                thumb = r.get("url")
+        thumb = thumb or t.get("originalUrl")
+        if thumb and not str(thumb).startswith("https://"):
+            thumb = None
         out.append({"title": title, "summary": c.get("summary") or c.get("description"),
-                    "publisher": publisher, "time": when, "url": url})
+                    "publisher": publisher, "time": when, "url": url, "thumb": thumb})
         if len(out) >= limit:
             break
     return out
