@@ -71,6 +71,8 @@ function setStatus(text, kind) {
   const el = $("#status");
   el.hidden = !text; el.textContent = text || ""; el.className = "status" + (kind ? " " + kind : "");
 }
+// Today's date on this phone, as YYYY-MM-DD
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function fetchDataFromRepo(cfg) {
@@ -198,7 +200,16 @@ async function loadData() {
 function positions() {
   const assets = state.data?.assets || {};
   const fx = state.data?.fx || { USD: 1 };
-  const rows = state.holdings.map(h => {
+  // Several purchases of the same symbol become one holding with a weighted average price.
+  const groups = new Map(), list = [];
+  state.holdings.forEach(h => {
+    if (h.manual || !h.symbol) { list.push(h); return; }
+    let g = groups.get(h.symbol);
+    if (!g) { g = { symbol: h.symbol, qty: 0, costSum: 0, lots: [] }; groups.set(h.symbol, g); list.push(g); }
+    g.qty += h.qty; g.costSum += h.qty * h.cost; g.lots.push({ qty: h.qty, cost: h.cost, date: h.date || "" });
+  });
+  list.forEach(g => { if (g.lots) g.cost = g.qty ? g.costSum / g.qty : 0; });
+  const rows = list.map(h => {
     if (h.manual) {
       const rate = fx[h.currency] ?? null;
       return { ...h, value: h.value, costTotal: h.invested, valueUsd: rate ? h.value * rate : null, costUsd: rate ? h.invested * rate : null,
@@ -271,26 +282,45 @@ function badge(action) {
 function portfolioSeries(p) {
   const fx = state.data?.fx || { USD: 1 };
   const rows = p.rows.filter(r => !r.manual && !r.missing && r.a?.history && fx[r.a.currency] != null);
-  const manualUsd = p.rows.filter(r => r.manual).reduce((s, r) => s + (r.valueUsd || 0), 0);
+  const manual = p.rows.filter(r => r.manual && r.valueUsd != null);
   if (!rows.length) return null;
-  const start = rows.map(r => r.a.history.dates[0]).sort().pop(); // first day all holdings have prices
+  // Start where every holding WITHOUT a purchase date has prices; dated purchases join on their date.
+  const undated = rows.filter(r => r.lots.some(l => !l.date));
+  const firstDates = (undated.length ? undated : rows).map(r => r.a.history.dates[0]).sort();
+  const start = firstDates[firstDates.length - 1];
   const dates = [...new Set(rows.flatMap(r => r.a.history.dates))].filter(d => d >= start).sort();
   const maps = rows.map(r => { const m = new Map(); r.a.history.dates.forEach((d, i) => m.set(d, r.a.history.close[i])); return m; });
   const lastVal = rows.map(() => null);
-  const values = dates.map(d => {
-    let v = manualUsd;
-    rows.forEach((r, i) => { const c = maps[i].get(d); if (c != null) lastVal[i] = c; v += (lastVal[i] ?? 0) * r.qty * fx[r.a.currency]; });
-    return v;
+  const values = [], invested = []; // invested = money put in so far (cost basis), to separate gains from new money
+  dates.forEach(d => {
+    let v = 0, inv = 0;
+    rows.forEach((r, i) => {
+      const c = maps[i].get(d); if (c != null) lastVal[i] = c;
+      const rate = fx[r.a.currency];
+      r.lots.forEach(l => { if (!l.date || l.date <= d) { v += (lastVal[i] ?? l.cost) * l.qty * rate; inv += l.cost * l.qty * rate; } });
+    });
+    manual.forEach(m => { if (!m.date || m.date <= d) { v += m.valueUsd; inv += m.costUsd || 0; } });
+    values.push(v); invested.push(inv);
   });
-  return { dates, values };
+  return { dates, values, invested };
+}
+
+/* Gain between two points, not counting money added in between. */
+function gainBetween(s, i0, i1) {
+  const added = s.invested[i1] - s.invested[i0];
+  const gain = s.values[i1] - s.values[i0] - added;
+  const base = s.values[i0] + added;
+  return { gain, pct: base ? gain / base * 100 : null };
 }
 
 const RANGES = [[5, "1W"], [21, "1M"], [63, "3M"], [126, "6M"], [252, "1Y"], [9999, "ALL"]];
 
 /* Area chart with a touch crosshair. el: container, dates/values: arrays. */
-function drawArea(el, dates, values, fmtVal) {
+function drawArea(el, dates, values, fmtVal, invested) {
   const n = values.length; if (n < 2) { el.innerHTML = ""; return; }
-  const up = values[n - 1] >= values[0];
+  const inv = invested || values.map(() => 0);
+  const gainTo = i => { const add = inv[i] - inv[0], base = values[0] + add; return base ? (values[i] - values[0] - add) / base * 100 : 0; };
+  const up = gainTo(n - 1) >= 0;
   const col = up ? "var(--good)" : "var(--bad)";
   let lo = Math.min(...values), hi = Math.max(...values); const pad = (hi - lo) * 0.08 || hi * 0.01 || 1; lo -= pad; hi += pad;
   const W = 360, H = 170, T = 6, B = 6;
@@ -311,7 +341,7 @@ function drawArea(el, dates, values, fmtVal) {
     xh.setAttribute("x1", x(i)); xh.setAttribute("x2", x(i)); xh.setAttribute("visibility", "visible");
     const px = x(i) / W * r.width, py = y(values[i]) / H * r.height;
     dot.hidden = false; dot.style.left = px + "px"; dot.style.top = py + "px"; dot.style.background = col;
-    const chg = (values[i] / values[0] - 1) * 100;
+    const chg = gainTo(i);
     tip.innerHTML = `<b>${esc(fmtVal(values[i]))}</b> <span class="${cls(chg)}">${signed(chg)}</span><br><span class="muted">${esc(dates[i])}</span>`;
     tip.style.display = "block";
     tip.style.left = Math.max(0, Math.min(r.width - tip.offsetWidth, px - tip.offsetWidth / 2)) + "px";
@@ -364,9 +394,9 @@ function renderPortfolio() {
   // hero + chart
   let rangeChg = null, rangeAbs = null;
   if (series) {
-    const n = Math.min(state.pRange, series.values.length - 1);
-    const v = series.values.slice(-n - 1);
-    rangeAbs = v[v.length - 1] - v[0]; rangeChg = (v[v.length - 1] / v[0] - 1) * 100;
+    const L = series.values.length, n = Math.min(state.pRange, L - 1);
+    const g = gainBetween(series, L - 1 - n, L - 1);
+    rangeAbs = g.gain; rangeChg = g.pct;
   }
   const rlabel = RANGES.find(r => r[0] === state.pRange)?.[1] || "";
   h += `<section class="hero2">
@@ -378,7 +408,7 @@ function renderPortfolio() {
     </div>
     <div class="chart-wrap pchart" id="pchart"></div>
     <div class="ranges seg">${RANGES.map(([n, l]) => `<button data-prange="${n}" class="${state.pRange === n ? "on" : ""}">${l}</button>`).join("")}</div>
-    ${series ? `<p class="note" style="margin:6px 2px 0">Value of your current holdings over time, at today's exchange rates.</p>` : ""}
+    ${series ? `<p class="note" style="margin:6px 2px 0">Value of your holdings over time. Purchases with a date join the chart on that date; the % shows gains only, not money you added.</p>` : ""}
   </section>`;
 
   // stat tiles
@@ -435,7 +465,7 @@ function drawPortfolioChart() {
   const el = $("#pchart"); if (!el) return;
   const s = portfolioSeries(positions()); if (!s) { el.innerHTML = `<p class="muted small">Chart appears once prices load.</p>`; return; }
   const n = Math.min(state.pRange, s.values.length - 1);
-  drawArea(el, s.dates.slice(-n - 1), s.values.slice(-n - 1), v => money(v));
+  drawArea(el, s.dates.slice(-n - 1), s.values.slice(-n - 1), v => money(v), s.invested.slice(-n - 1));
 }
 
 function renderDetail(sym) {
@@ -564,11 +594,12 @@ function renderHoldings() {
   const known = Object.values(state.data?.assets || {});
   let h = banners() + `<datalist id="syms">${known.map(a => `<option value="${esc(a.symbol)}">${esc(a.name)}</option>`).join("")}</datalist>
     <div class="card"><h2>Stocks and commodities</h2>
-    <p class="small muted" style="margin-top:0">Saved only on this phone. Use Yahoo Finance symbols: AAPL, GC=F (gold), NBK.KW (Kuwait), 2222.SR (Saudi). Avg price is in the asset's currency (Kuwait in KWD).</p>`;
+    <p class="small muted" style="margin-top:0">Saved only on this phone. Use Yahoo Finance symbols: AAPL, GC=F (gold), NBK.KW (Kuwait), 2222.SR (Saudi). Price is in the asset's currency (Kuwait in KWD). Bought more later? Add another row with the same symbol and its date.</p>`;
   state.holdings.forEach((x, idx) => {
     if (x.manual) return;
     h += `<form class="hold-row" data-idx="${idx}">
-      <div><label>Symbol</label><input name="symbol" list="syms" value="${esc(x.symbol)}" autocapitalize="characters" autocorrect="off" spellcheck="false"></div>
+      <div class="span2"><label>Symbol</label><input name="symbol" list="syms" value="${esc(x.symbol)}" autocapitalize="characters" autocorrect="off" spellcheck="false"></div>
+      <div class="span2"><label>Purchase date</label><input name="date" type="date" max="${today()}" value="${esc(x.date || "")}"></div>
       <div><label>Quantity</label><input name="qty" type="number" step="any" min="0" inputmode="decimal" value="${esc(x.qty)}"></div>
       <div><label>Avg buy price</label><input name="cost" type="number" step="any" min="0" inputmode="decimal" value="${esc(x.cost)}"></div>
       <button type="button" class="btn danger" data-del="${idx}" aria-label="Remove">✕</button>
@@ -581,7 +612,8 @@ function renderHoldings() {
   state.holdings.forEach((x, idx) => {
     if (!x.manual) return;
     h += `<form class="hold-row manual-row" data-idx="${idx}">
-      <div style="grid-column:1/-1"><label>Name</label><input name="name" value="${esc(x.name)}"></div>
+      <div class="span2"><label>Name</label><input name="name" value="${esc(x.name)}"></div>
+      <div class="span2"><label>Date invested</label><input name="date" type="date" max="${today()}" value="${esc(x.date || "")}"></div>
       <div><label>Invested</label><input name="invested" type="number" step="any" min="0" inputmode="decimal" value="${esc(x.invested)}"></div>
       <div><label>Current value</label><input name="value" type="number" step="any" min="0" inputmode="decimal" value="${esc(x.value)}"></div>
       <div><label>Currency</label><select name="currency">${MANUAL_CCYS.map(c => `<option ${c === x.currency ? "selected" : ""}>${c}</option>`).join("")}</select></div>
@@ -688,9 +720,10 @@ function render() {
 function readForms() {
   document.querySelectorAll("form.hold-row").forEach(f => {
     const i = +f.dataset.idx;
+    const el = n => f.elements.namedItem(n).value;
     state.holdings[i] = f.classList.contains("manual-row")
-      ? { manual: true, name: f.name.value.trim(), invested: parseFloat(f.invested.value) || 0, value: parseFloat(f.value.value) || 0, currency: f.currency.value }
-      : { symbol: f.symbol.value.trim().toUpperCase(), qty: parseFloat(f.qty.value) || 0, cost: parseFloat(f.cost.value) || 0 };
+      ? { manual: true, name: el("name").trim(), invested: parseFloat(el("invested")) || 0, value: parseFloat(el("value")) || 0, currency: el("currency"), date: el("date") }
+      : { symbol: el("symbol").trim().toUpperCase(), qty: parseFloat(el("qty")) || 0, cost: parseFloat(el("cost")) || 0, date: el("date") };
   });
 }
 
@@ -706,8 +739,8 @@ document.addEventListener("click", e => {
   else if (t.matches(".holding.manual")) { state.tab = "holdings"; render(); window.scrollTo(0, 0); }
   else if (t.matches(".holding")) { state.detail = t.dataset.sym; render(); window.scrollTo(0, 0); }
   else if (t.dataset.range) { state.range = +t.dataset.range; render(); }
-  else if (t.id === "add") { readForms(); state.holdings.push({ symbol: "", qty: 0, cost: 0 }); render(); }
-  else if (t.id === "add-manual") { readForms(); state.holdings.push({ manual: true, name: "", invested: 0, value: 0, currency: "USD" }); render(); }
+  else if (t.id === "add") { readForms(); state.holdings.push({ symbol: "", qty: 0, cost: 0, date: today() }); render(); }
+  else if (t.id === "add-manual") { readForms(); state.holdings.push({ manual: true, name: "", invested: 0, value: 0, currency: "USD", date: today() }); render(); }
   else if (t.dataset.del != null) { readForms(); state.holdings.splice(+t.dataset.del, 1); render(); }
   else if (t.id === "save") { readForms(); state.holdings = state.holdings.filter(h => h.manual ? h.name && (h.value > 0 || h.invested > 0) : h.symbol && h.qty > 0); saveHoldings(); state.tab = "portfolio"; render(); }
   else if (t.id === "clear") { state.holdings = []; saveHoldings(); render(); }

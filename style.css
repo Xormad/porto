@@ -186,3 +186,7 @@ input, select { width: 100%; background: var(--surface-2); color: var(--text); b
 
 /* legacy classes still used on the detail page */
 .alloc-row { display: none; }
+form.hold-row { grid-template-columns: 1fr 1fr 1fr auto; padding-bottom: 10px; border-bottom: 1px solid var(--grid); }
+form.hold-row > div:nth-child(1) { grid-column: 1 / 2; }
+form.hold-row > div:nth-child(2) { grid-column: 2 / 5; }
+input[type="date"] { min-height: 40px; }
