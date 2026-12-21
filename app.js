@@ -1183,6 +1183,7 @@ function styleLogo(img) {
     logoKind[src] = kind;
   }
   img.classList.add(kind);
+  img.parentElement?.classList.add("has-logo"); // hide the fallback letters behind it
 }
 document.addEventListener("load", e => { if (e.target.classList?.contains("logo")) styleLogo(e.target); }, true);
 // Hide news pictures that fail to load

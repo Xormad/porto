@@ -328,3 +328,4 @@ input:focus, select:focus { outline: none; border-color: var(--surface-3); }
 form.metal-row { grid-template-columns: 1fr 1fr 1fr auto; }
 form.metal-row > div:nth-child(1) { grid-column: 1 / 2; }
 form.metal-row > div:nth-child(2) { grid-column: 2 / 5; }
+.avatar.has-logo { color: transparent; }
