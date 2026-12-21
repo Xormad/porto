@@ -720,7 +720,7 @@ function renderDetail(sym) {
     <div style="display:flex;gap:10px;align-items:center;margin-bottom:6px">${avatar(displaySym({ symbol: sym }), sym)}
       <div style="min-width:0"><div style="font-weight:700">${esc(a.name)}</div><div class="muted small">${esc(sym)}${a.sector ? " · " + esc(a.sector) : ""}</div></div></div>
     <div style="display:flex;justify-content:space-between;align-items:baseline">
-      <div style="font-size:26px;font-weight:700" class="num">${money(a.price, a.currency)}</div>
+      <div style="font-size:22px;font-weight:700" class="num">${money(a.price, a.currency)}</div>
       <div class="num ${cls(a.dayChangePct)}">${signed(a.dayChangePct)}</div>
     </div>
     <div class="muted small">${a.live ? "Latest price, fetched " + esc(ago(a.live)) : "Close of " + esc(a.asOf)}</div>
