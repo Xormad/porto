@@ -1178,7 +1178,17 @@ function styleLogo(img) {
       const d = g.getImageData(0, 0, N, N).data;
       let clear = 0, edge = 0;
       for (let i = 0; i < N; i++) for (const [x, y] of [[i, 0], [i, N - 1], [0, i], [N - 1, i]]) { edge++; if (d[(y * N + x) * 4 + 3] < 40) clear++; }
-      kind = clear / edge > 0.5 ? "mono" : "solid";
+      if (clear / edge <= 0.5) kind = "solid";
+      else {
+        // Keep the logo's own colors on the dark circle. Only an all-black/grey logo would be invisible there,
+        // so that one is lightened to white.
+        let n = 0, lum = 0, sat = 0;
+        for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 128) {
+          const r = d[i], g2 = d[i + 1], b = d[i + 2], mx = Math.max(r, g2, b), mn = Math.min(r, g2, b);
+          n++; lum += 0.299 * r + 0.587 * g2 + 0.114 * b; sat += mx - mn;
+        }
+        kind = n && lum / n < 70 && sat / n < 40 ? "mono" : "color";
+      }
     } catch (_) { kind = "solid"; }
     logoKind[src] = kind;
   }
