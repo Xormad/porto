@@ -447,7 +447,7 @@ function avatar(label, key, cat) {
   const txt = label.replace(/[=^].*$/, "").replace(/\..*$/, "").slice(0, 4);
   // Company logo (falls back to the colored letters if the logo can't load)
   const logo = !NO_LOGO.test(key) && /^[A-Z0-9.\-]+$/.test(key)
-    ? `<img class="logo" src="https://financialmodelingprep.com/image-stock/${encodeURIComponent(key)}.png" alt="" loading="lazy" referrerpolicy="no-referrer">` : "";
+    ? `<img class="logo" src="${getCfg().relay}/logo?s=${encodeURIComponent(key)}" alt="" loading="lazy" crossorigin="anonymous">` : "";
   return `<span class="avatar" style="background:${AVATAR_COLORS[h % AVATAR_COLORS.length]}">${esc(txt)}${logo}</span>`;
 }
 function displaySym(r) { return r.manual ? r.name : ({ "GC=F": "GOLD", "CL=F": "OIL", "SI=F": "SILVER" })[r.symbol] || r.symbol.replace(/\.KW$/, ""); }
@@ -1165,6 +1165,26 @@ document.addEventListener("change", e => {
   if (e.target.id !== "imp-file" || !e.target.files[0]) return;
   e.target.files[0].text().then(txt => { $("#imp-text").value = txt; importPreview(txt.trim()); });
 });
+/* Dark-mode logos: if the logo has a see-through background, draw it in white on the dark circle (like getquin).
+   If it has its own solid background, show it as is, filling the circle. Result is remembered per logo. */
+const logoKind = {};
+function styleLogo(img) {
+  const src = img.currentSrc || img.src;
+  let kind = logoKind[src];
+  if (!kind) {
+    try {
+      const N = 24, c = document.createElement("canvas"); c.width = c.height = N;
+      const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(img, 0, 0, N, N);
+      const d = g.getImageData(0, 0, N, N).data;
+      let clear = 0, edge = 0;
+      for (let i = 0; i < N; i++) for (const [x, y] of [[i, 0], [i, N - 1], [0, i], [N - 1, i]]) { edge++; if (d[(y * N + x) * 4 + 3] < 40) clear++; }
+      kind = clear / edge > 0.5 ? "mono" : "solid";
+    } catch (_) { kind = "solid"; }
+    logoKind[src] = kind;
+  }
+  img.classList.add(kind);
+}
+document.addEventListener("load", e => { if (e.target.classList?.contains("logo")) styleLogo(e.target); }, true);
 // Hide news pictures that fail to load
 document.addEventListener("error", e => { if (e.target.classList?.contains("n-img") || e.target.classList?.contains("logo")) e.target.remove(); }, true);
 

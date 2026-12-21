@@ -29,6 +29,7 @@ export default {
     try {
       if (url.pathname === "/prices") return await prices(url, ctx, cors);
       if (url.pathname === "/search") return await search(url, cors);
+      if (url.pathname === "/logo") return await logo(url, cors);
       if (url.pathname === "/portfolio") return await portfolio(request, env, cors);
       if (url.pathname === "/admin" && request.method === "POST") return await admin(request, env);
     } catch (e) {
@@ -49,6 +50,16 @@ async function search(url, cors) {
   const quotes = (d.quotes || []).filter(x => x.symbol && SYMBOL_RE.test(x.symbol) && x.quoteType !== "OPTION").slice(0, 8)
     .map(x => ({ symbol: x.symbol, name: x.shortname || x.longname || "", exch: x.exchDisp || x.exchange || "", type: x.typeDisp || x.quoteType || "" }));
   return json({ quotes }, 200, { ...cors, "Cache-Control": "public, max-age=3600" });
+}
+
+// ---------- company logos (served with CORS so the app can draw them in dark mode) ----------
+async function logo(url, cors) {
+  const s = (url.searchParams.get("s") || "").toUpperCase();
+  if (!SYMBOL_RE.test(s)) return new Response("bad symbol", { status: 400, headers: cors });
+  const res = await fetch(`https://financialmodelingprep.com/image-stock/${encodeURIComponent(s)}.png`, { cf: { cacheTtl: 604800, cacheEverything: true } });
+  const type = res.headers.get("Content-Type") || "";
+  if (!res.ok || !type.startsWith("image/")) return new Response("no logo", { status: 404, headers: cors });
+  return new Response(res.body, { headers: { ...cors, "Content-Type": type, "Cache-Control": "public, max-age=604800" } });
 }
 
 // ---------- prices ----------
