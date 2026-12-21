@@ -23,6 +23,10 @@ const EXAMPLE_HOLDINGS = [
   { div: true, symbol: "NBK.KW", date: "2026-03-15", bonus: 50, cash: 25, reinvestQty: 28, reinvestPrice: 0.88 },
 ];
 const MANUAL_CATS = ["Real estate", "Cash", "Fixed deposit", "Other"];
+const OZ_G = 31.1034768; // grams per troy ounce
+const METALS = { "GC=F": "Gold", "SI=F": "Silver" };
+// Display quantity: "x31.46", or grams for gold/silver
+const qtyLabel = r => r.unit === "g" ? fmt(r.qty * OZ_G, (r.qty * OZ_G) % 1 ? 2 : 0) + " g" : "x" + fmt(r.qty, r.qty % 1 ? (r.qty < 10 ? 3 : 2) : 0);
 // Fixed colors per category, so a category keeps its color whatever else changes
 const CAT_COLORS = { "Kuwait (KSE)": "#338ced", "US stocks": "#e76624", "Real estate": "#00a888", "Commodities": "#d28e05",
   "Cash": "#e24d8b", "Fixed deposit": "#9887ef", "Other markets": "#6b6b6b", "Other": "#4a4a4a" };
@@ -34,7 +38,7 @@ function category(r) {
   return "US stocks";
 }
 
-const state = { data: null, holdings: [], isExample: false, tab: "portfolio", detail: null, range: 260, error: null, busy: false, pRange: 63, sort: "value", newsFilter: "ALL", alloc: "cat", allocOpen: null };
+const state = { data: null, holdings: [], isExample: false, tab: "portfolio", detail: null, range: 260, error: null, busy: false, pRange: 63, show: "daily", newsFilter: "ALL", alloc: "cat", allocOpen: null };
 
 // ---------- helpers ----------
 const $ = sel => document.querySelector(sel);
@@ -274,8 +278,11 @@ function positions() {
     }
     if (h.manual || !h.symbol) { list.push(h); return; }
     const g = group(h.symbol);
-    g.qty += h.qty; g.costSum += h.qty * h.cost; g.buyQty += h.qty; g.buyCost += h.qty * h.cost;
-    g.lots.push({ qty: h.qty, cost: h.cost, inv: h.qty * h.cost, date: h.date || "" });
+    // Gold/silver entered in grams: futures are priced per troy ounce, so convert grams to ounces.
+    const q = h.unit === "g" ? h.qty / OZ_G : h.qty, c = h.unit === "g" ? h.cost * OZ_G : h.cost;
+    if (h.unit === "g") g.unit = "g";
+    g.qty += q; g.costSum += q * c; g.buyQty += q; g.buyCost += q * c;
+    g.lots.push({ qty: q, cost: c, inv: q * c, date: h.date || "" });
   });
   list.forEach(g => { if (g.lots) { g.cost = g.qty ? g.costSum / g.qty : 0; g.origCost = g.buyQty ? g.buyCost / g.buyQty : null; } });
   const rows = list.map(h => {
@@ -421,13 +428,6 @@ function drawArea(el, dates, values, fmtVal, invested) {
   svg.addEventListener("touchmove", move, { passive: true }); svg.addEventListener("touchend", hide);
 }
 
-function sparkline(close, n = 30) {
-  const v = (close || []).slice(-n).filter(x => x != null); if (v.length < 2) return "";
-  const lo = Math.min(...v), hi = Math.max(...v), W = 64, H = 26;
-  const pts = v.map((p, i) => `${(W * i / (v.length - 1)).toFixed(1)},${(2 + (H - 4) * (1 - (p - lo) / ((hi - lo) || 1))).toFixed(1)}`).join(" ");
-  return `<svg class="spark" viewBox="0 0 ${W} ${H}" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="${v[v.length - 1] >= v[0] ? "var(--good)" : "var(--bad)"}" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
-}
-
 const AVATAR_COLORS = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
 // Icons for commodities and manual categories (simple inline drawings)
 const ICONS = {
@@ -556,6 +556,10 @@ function renderPlan() {
     <div><div class="ph-title">${onTrack ? "On plan" : `${A.off.length} categor${A.off.length > 1 ? "ies" : "y"} off plan`}</div>
     <div class="small muted">Tolerance ±${fmt(A.tol, 0)} pts · portfolio ${money(A.total)}</div></div></section>`;
 
+  // allocation (moved here from the Portfolio tab)
+  if (p.rows.some(r => r.weight)) h += `<div class="sec-row"><h2 class="sec">Allocation</h2><div class="seg small-seg">${[["cat", "Category"], ["asset", "Asset"]].map(([k, l]) => `<button data-alloc="${k}" class="${state.alloc === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
+    <div class="card">${state.alloc === "asset" ? donutByAsset(p.rows) : donutByCategory(p.rows)}</div>`;
+
   // target vs actual bars
   const max = Math.max(...A.rows.map(r => Math.max(r.actual, r.target)), 1);
   h += `<h2 class="sec">Plan vs actual</h2><div class="card">${A.rows.map(r => {
@@ -609,13 +613,23 @@ function readPlanForm() {
   return { targets, monthly: parseFloat(f.elements.namedItem("monthly").value) || 0, tolerance: parseFloat(f.elements.namedItem("tolerance").value) || 0 };
 }
 
+function bigMoney(n) {
+  // $ 53,712.14 with small currency sign and decimals (getquin style)
+  if (n == null || isNaN(n)) return "–";
+  const [i, d] = fmt(n, 2).split(".");
+  return `<span class="cur">$</span>${i}<span class="dec">.${d}</span>`;
+}
+function rowName(r) {
+  if (r.manual) return r.name;
+  if (METALS[r.symbol]) return METALS[r.symbol];
+  return (r.a?.name || r.symbol).replace(/\s+(K\.S\.C\.?P?\.?|K\.P\.S\.C\.?|\(Public\)|Inc\.?|Corporation|Corp\.?|Holdings?,? Inc\.?|Company|Co\.|plc|N\.V\.|Limited|Ltd\.?)(?=\s|$).*$/i, "").trim() || r.symbol;
+}
 function renderPortfolio() {
   setHeader("Portfolio", false);
   if (!state.data) return banners() + `<div class="card muted">Loading…</div>`;
   const p = positions();
   const series = portfolioSeries(p);
   let h = banners();
-  // hero + chart
   let rangeChg = null, rangeAbs = null;
   if (series) {
     const L = series.values.length, n = Math.min(state.pRange, L - 1);
@@ -623,28 +637,25 @@ function renderPortfolio() {
     rangeAbs = g.gain; rangeChg = g.pct;
   }
   const rlabel = RANGES.find(r => r[0] === state.pRange)?.[1] || "";
-  h += `<section class="hero2">
-    <div class="muted small">Total balance · USD</div>
-    <div class="big num">${money(p.totalUsd)}</div>
-    <div class="chips num">
-      <span class="pill ${cls(p.dayUsd)}">${p.dayUsd >= 0 ? "▲" : "▼"} ${signed(p.dayUsd, 2, "")} (${signed(p.dayPct)}) today</span>
-      ${rangeChg != null && state.pRange !== 1 ? `<span class="pill ghost ${cls(rangeAbs)}">${signed(rangeChg)} ${esc(rlabel)}</span>` : ""}
+  const arrow = n => n >= 0 ? "↗" : "↘";
+  h += `<section class="hero3">
+    <div class="h-row">
+      <div><div class="h-label">Total balance</div><div class="h-total num">${bigMoney(p.totalUsd)}</div></div>
+      <div class="h-chg num ${cls(p.dayUsd)}"><div class="h-label">Today</div><div>${arrow(p.dayUsd)} ${fmt(Math.abs(p.dayPct), 2)}%</div><div>${signed(p.dayUsd, 2, "").replace(/^([+−])/, "$1$")}</div></div>
     </div>
     <div class="chart-wrap pchart" id="pchart"></div>
-    <div class="ranges seg">${RANGES.map(([n, l]) => `<button data-prange="${n}" class="${state.pRange === n ? "on" : ""}">${l}</button>`).join("")}</div>
-    ${series ? `<p class="note" style="margin:6px 2px 0">Value of your holdings over time. Purchases with a date join the chart on that date; the % shows gains only, not money you added.</p>` : ""}
+    <div class="h-range num">${rangeChg != null ? `<span class="muted">${esc(rlabel)}</span> <span class="${cls(rangeAbs)}">${signed(rangeChg)} · ${signed(rangeAbs, 0, "").replace(/^([+−])/, "$1$")}</span>` : ""}</div>
+    <div class="ranges pills">${RANGES.map(([n, l]) => `<button data-prange="${n}" class="${state.pRange === n ? "on" : ""}">${l}</button>`).join("")}</div>
   </section>`;
 
-  // stat tiles
   const sig = { BUY: 0, HOLD: 0, SELL: 0 };
   p.rows.forEach(r => { if (r.a?.signal && sig[r.a.signal.action] != null) sig[r.a.signal.action]++; });
   h += `<div class="tiles">
-    <div class="tile"><div class="muted small">Total profit</div><div class="num ${cls(p.plUsd)}"><b>${signed(p.plUsd, 0, "")}</b></div><div class="small num ${cls(p.plPct)}">${signed(p.plPct)}</div></div>
-    <div class="tile"><div class="muted small">Invested</div><div class="num"><b>${money(p.costUsd)}</b></div><div class="small muted">cost basis</div></div>
-    <div class="tile"><div class="muted small">Signals</div><div class="sigs"><span class="up">▲${sig.BUY}</span><span class="warn">■${sig.HOLD}</span><span class="down">▼${sig.SELL}</span></div><div class="small muted">buy · hold · sell</div></div>
+    <div class="tile"><div class="t-label">Total profit</div><div class="t-val num ${cls(p.plUsd)}">${signed(p.plUsd, 0, "").replace(/^([+−])/, "$1$")}</div><div class="t-sub num ${cls(p.plPct)}">${signed(p.plPct)}</div></div>
+    <div class="tile"><div class="t-label">Invested</div><div class="t-val num">${money(p.costUsd).replace(/\.\d+$/, "")}</div><div class="t-sub">cost basis</div></div>
+    <div class="tile"><div class="t-label">Signals</div><div class="t-val sigs"><span class="up">${sig.BUY}</span><span class="warn">${sig.HOLD}</span><span class="down">${sig.SELL}</span></div><div class="t-sub">buy · hold · sell</div></div>
   </div>`;
 
-  // movers
   const movers = p.rows.filter(r => !r.manual && r.a?.dayChangePct != null).sort((a, b) => b.a.dayChangePct - a.a.dayChangePct);
   if (movers.length >= 2) {
     h += `<h2 class="sec">Today's movers</h2><div class="movers">${movers.map(r => `
@@ -652,33 +663,34 @@ function renderPortfolio() {
       <span class="m-chg num ${cls(r.a.dayChangePct)}">${signed(r.a.dayChangePct)}</span></button>`).join("")}</div>`;
   }
 
-  // holdings list
-  const sorters = { value: (a, b) => (b.valueUsd || 0) - (a.valueUsd || 0), today: (a, b) => (b.a?.dayChangePct ?? -1e9) - (a.a?.dayChangePct ?? -1e9), pl: (a, b) => (b.plPct ?? -1e9) - (a.plPct ?? -1e9) };
-  const rows = [...p.rows].sort(sorters[state.sort] || sorters.value);
-  h += `<div class="sec-row"><h2 class="sec">Holdings</h2><div class="seg small-seg">${[["value", "Value"], ["today", "Today"], ["pl", "P/L"]].map(([k, l]) => `<button data-sort="${k}" class="${state.sort === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
+  // Positions: value on top, % below. Daily = today's move, P&L = return since you bought.
+  const daily = state.show !== "pl";
+  const rows = [...p.rows].sort((a, b) => (b.valueUsd || 0) - (a.valueUsd || 0));
+  h += `<div class="sec-row"><h2 class="sec">Positions</h2><div class="seg small-seg">${[["daily", "Daily"], ["pl", "P&L"]].map(([k, l]) => `<button data-show="${k}" class="${(daily ? "daily" : "pl") === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
     <div class="list">`;
+  const right = (r) => {
+    const pct = daily ? (r.manual ? null : r.a?.dayChangePct) : r.plPct;
+    const abs = daily ? r.dayUsd : (r.valueUsd != null && r.costUsd != null ? r.valueUsd - r.costUsd : null);
+    return `<div class="r-right num"><div class="r-val">${money(r.valueUsd)}</div>
+      <div class="r-pct ${pct == null ? "muted" : cls(pct)}">${pct == null ? "–" : `${pct >= 0 ? "▲" : "▼"} ${fmt(Math.abs(pct), 2)}%`}${!daily && abs != null && pct != null ? `<span class="r-abs"> · ${signed(abs, 0, "").replace(/^([+−])/, "$1$")}</span>` : ""}</div></div>`;
+  };
   for (const r of rows) {
     if (r.manual) {
       h += `<div class="row holding manual">${avatar(r.name.slice(0, 2).toUpperCase(), r.name, category(r))}
-        <div class="r-main"><div class="r-sym">${esc(r.name)}</div><div class="r-sub">${esc(category(r))}${["Cash"].includes(category(r)) ? "" : " · invested " + money(r.invested, r.currency)}</div></div>
-        <div class="r-right num"><div>${money(r.value, r.currency)}</div><div class="small ${cls(r.pl)}">${signed(r.plPct)}</div></div></div>`;
+        <div class="r-main"><div class="r-name">${esc(r.name)}</div><div class="r-sub"><span>${esc(category(r))}</span><span class="qty">${esc(money(r.value, r.currency))}</span></div></div>
+        ${right(r)}</div>`;
       continue;
     }
     if (r.missing) {
-      h += `<div class="row">${avatar(r.symbol, r.symbol)}<div class="r-main"><div class="r-sym">${esc(r.symbol)}</div><div class="r-sub">No prices yet. Tap Update.</div></div></div>`;
+      h += `<div class="row">${avatar(r.symbol, r.symbol)}<div class="r-main"><div class="r-name">${esc(r.symbol)}</div><div class="r-sub">No prices yet. Tap Update.</div></div></div>`;
       continue;
     }
     h += `<div class="row holding" data-sym="${esc(r.symbol)}">${avatar(displaySym(r), r.symbol)}
-      <div class="r-main"><div class="r-sym">${esc(displaySym(r))} ${badgeMini(r.a.signal.action)}</div><div class="r-sub">${fmt(r.qty, r.qty % 1 ? 4 : 0)} · ${money(r.value, r.a.currency)}</div></div>
-      <div class="r-spark">${sparkline(r.a.history.close)}</div>
-      <div class="r-right num"><div>${money(r.a.price, r.a.currency)}</div><div class="chg ${cls(r.a.dayChangePct)}">${signed(r.a.dayChangePct)}</div></div>
-    </div>`;
+      <div class="r-main"><div class="r-name">${esc(rowName(r))}</div><div class="r-sub"><span>${esc(displaySym(r))}</span><span class="qty">${esc(qtyLabel(r))}</span>${badgeMini(r.a.signal.action)}</div></div>
+      ${right(r)}</div>`;
   }
   h += `</div>`;
-
-  if (p.rows.some(r => r.weight)) h += `<div class="sec-row"><h2 class="sec">Allocation</h2><div class="seg small-seg">${[["cat", "Category"], ["asset", "Asset"]].map(([k, l]) => `<button data-alloc="${k}" class="${state.alloc === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
-    <div class="card">${state.alloc === "asset" ? donutByAsset(p.rows) : donutByCategory(p.rows)}</div>`;
-  h += `<p class="note">Prices: ${esc(state.data.source)}, latest as of ${esc(lastClose())}. Auto-refresh after the Kuwait and US closes, or tap Update.</p>`;
+  h += `<p class="note">Values in USD. Prices: ${esc(state.data.source)}, latest as of ${esc(lastClose())}. Auto-refresh after the Kuwait and US closes, or tap Update.</p>`;
   return h;
 }
 function badgeMini(action) {
@@ -719,8 +731,9 @@ function renderDetail(sym) {
 
   if (pos) {
     h += `<div class="card"><h2>Your position</h2><div class="stats num">
-      <div><span class="muted">Quantity</span><span>${fmt(pos.qty, pos.qty % 1 ? 4 : 0)}</span></div>
-      <div><span class="muted">${pos.divs?.length ? "Avg price (after dividends)" : "Avg buy price"}</span><span>${money(pos.cost, a.currency)}</span></div>
+      <div><span class="muted">Quantity</span><span>${pos.unit === "g" ? qtyLabel(pos) : fmt(pos.qty, pos.qty % 1 ? 4 : 0)}</span></div>
+      <div><span class="muted">${pos.divs?.length ? "Avg price (after dividends)" : pos.unit === "g" ? "Avg price / gram" : "Avg buy price"}</span><span>${money(pos.unit === "g" ? pos.cost / OZ_G : pos.cost, a.currency)}</span></div>
+      ${pos.unit === "g" ? `<div><span class="muted">Price / gram now</span><span>${money(a.price / OZ_G, a.currency)}</span></div>` : ""}
       ${pos.divs?.length ? `<div><span class="muted">Original avg price</span><span>${money(pos.origCost, a.currency)}</span></div>
       <div><span class="muted">Cash dividends</span><span>${money(pos.divCash, a.currency)}</span></div>
       <div><span class="muted">Bonus shares</span><span>${fmt(pos.bonus, 0)}</span></div>` : ""}
@@ -818,22 +831,36 @@ function renderNews() {
 
 function renderHoldings() {
   setHeader("My holdings", false);
-  const known = Object.values(state.data?.assets || {});
-  let h = banners() + `<datalist id="syms">${known.map(a => `<option value="${esc(a.symbol)}">${esc(a.name)}</option>`).join("")}</datalist>
-    <div class="card"><h2>Stocks and commodities</h2>
-    <p class="small muted" style="margin-top:0">Saved only on this phone. Use Yahoo Finance symbols: AAPL, GC=F (gold), NBK.KW (Kuwait), 2222.SR (Saudi). Price is in the asset's currency (Kuwait in KWD). Bought more later? Add another row with the same symbol and its date.</p>`;
+  let h = banners() + `<div class="card"><h2>Stocks</h2>
+    <p class="small muted" style="margin-top:0">Type a ticker or company name and pick it from the list; the app finds the price. Price is in the stock's currency (Kuwait in KWD). Bought more later? Add another row with the same stock and its date.</p>`;
   state.holdings.forEach((x, idx) => {
-    if (x.manual || x.div) return;
+    if (x.manual || x.div || x.unit === "g") return;
+    const a = state.data?.assets?.[x.symbol];
     h += `<form class="hold-row" data-idx="${idx}">
-      <div class="span2"><label>Symbol</label><input name="symbol" list="syms" value="${esc(x.symbol)}" autocapitalize="characters" autocorrect="off" spellcheck="false"></div>
+      <div class="span2 ac-wrap"><label>Symbol${a?.name ? ` · <span class="muted">${esc(a.name)}</span>` : ""}</label><input name="symbol" class="sym-in" value="${esc(x.symbol)}" placeholder="Ticker or name" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"><div class="ac"></div></div>
       <div class="span2"><label>Purchase date</label><input name="date" type="date" max="${today()}" value="${esc(x.date || "")}"></div>
       <div><label>Quantity</label><input name="qty" type="number" step="any" min="0" inputmode="decimal" value="${esc(x.qty)}"></div>
       <div><label>Avg buy price</label><input name="cost" type="number" step="any" min="0" inputmode="decimal" value="${esc(x.cost)}"></div>
       <button type="button" class="btn danger" data-del="${idx}" aria-label="Remove">✕</button>
     </form>`;
   });
-  h += `<button class="btn ghost" id="add">+ Add holding</button>
-    <p class="note">News and company info appear for symbols in the tracker's list. Ask Claude to add new ones. Prices work for any symbol after you tap Update.</p></div>
+  h += `<button class="btn ghost" id="add">+ Add stock</button>
+    <p class="note">Prices and signals work for any stock you add. News and company info appear for stocks in the tracker's list; ask Claude to add new ones.</p></div>
+    <div class="card"><h2>Gold & silver</h2>
+    <p class="small muted" style="margin-top:0">Physical metal in grams. Value follows the world gold/silver price (COMEX futures, USD), converted from ounces to grams.</p>`;
+  state.holdings.forEach((x, idx) => {
+    if (x.unit !== "g") return;
+    const a = state.data?.assets?.[x.symbol];
+    h += `<form class="hold-row metal-row" data-idx="${idx}">
+      <div><label>Metal</label><select name="symbol">${Object.entries(METALS).map(([k, l]) => `<option value="${k}" ${k === x.symbol ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div><label>Purchase date</label><input name="date" type="date" max="${today()}" value="${esc(x.date || "")}"></div>
+      <div><label>Grams</label><input name="qty" type="number" step="any" min="0" inputmode="decimal" value="${esc(x.qty)}"></div>
+      <div><label>Avg price / gram (USD)</label><input name="cost" type="number" step="any" min="0" inputmode="decimal" value="${esc(x.cost)}"></div>
+      <button type="button" class="btn danger" data-del="${idx}" aria-label="Remove">✕</button>
+      ${a?.price ? `<div class="span-all small muted">Today: $${fmt(a.price / OZ_G, 2)} per gram</div>` : ""}
+    </form>`;
+  });
+  h += `<button class="btn ghost" id="add-metal">+ Add gold or silver</button></div>
     <div class="card"><h2>Manual assets</h2>
     <p class="small muted" style="margin-top:0">For things without a market price, like Stake real estate. Update the current value yourself.</p>`;
   state.holdings.forEach((x, idx) => {
@@ -854,7 +881,7 @@ function renderHoldings() {
   state.holdings.forEach((x, idx) => {
     if (!x.div) return;
     h += `<form class="hold-row div-row" data-idx="${idx}">
-      <div><label>Symbol</label><input name="symbol" list="syms" value="${esc(x.symbol)}" autocapitalize="characters" autocorrect="off" spellcheck="false"></div>
+      <div><label>Symbol</label><input name="symbol" value="${esc(x.symbol)}" autocapitalize="characters" autocorrect="off" spellcheck="false"></div>
       <div><label>Date</label><input name="date" type="date" max="${today()}" value="${esc(x.date || "")}"></div>
       <div><label>Bonus shares</label><input name="bonus" type="number" step="any" min="0" inputmode="decimal" value="${esc(x.bonus || 0)}"></div>
       <div><label>Cash dividend</label><input name="cash" type="number" step="any" min="0" inputmode="decimal" value="${esc(x.cash || 0)}"></div>
@@ -868,6 +895,53 @@ function renderHoldings() {
     <div class="btn-row"><button class="btn" id="save">Save</button>
     ${state.isExample ? `<button class="btn ghost" id="clear">Clear test portfolio</button>` : ""}</div>`;
   return h;
+}
+
+/* Ticker search: matches from your tracker list right away, then Yahoo's search through the relay. */
+let acTimer = null, acSeq = 0;
+function symbolSearch(input) {
+  const box = input.parentElement.querySelector(".ac"), idx = input.form.dataset.idx, q = input.value.trim();
+  clearTimeout(acTimer);
+  if (q.length < 1) { box.innerHTML = ""; return; }
+  const ql = q.toLowerCase();
+  const local = Object.values(state.data?.assets || {}).filter(a => a.symbol.toLowerCase().startsWith(ql) || (a.name || "").toLowerCase().includes(ql))
+    .slice(0, 5).map(a => ({ symbol: a.symbol, name: a.name, exch: "" }));
+  const show = list => {
+    const seen = new Set();
+    box.innerHTML = list.filter(x => !seen.has(x.symbol) && seen.add(x.symbol)).slice(0, 8).map(x => `<button type="button" class="ac-item" data-pick="${esc(x.symbol)}" data-idx="${esc(idx)}">
+      ${avatar(displaySym({ symbol: x.symbol }), x.symbol)}<span class="ac-txt"><b>${esc(x.symbol)}</b><small>${esc(x.name || "")}</small></span><span class="ac-ex">${esc(x.exch || "")}</span></button>`).join("");
+  };
+  show(local);
+  const relay = getCfg().relay; if (!relay || q.length < 2) return;
+  const seq = ++acSeq;
+  acTimer = setTimeout(async () => {
+    try {
+      const r = await fetch(`${relay}/search?q=${encodeURIComponent(q)}`);
+      if (!r.ok || seq !== acSeq) return;
+      const d = await r.json();
+      if (seq === acSeq && document.contains(box)) show([...local, ...(d.quotes || [])]);
+    } catch (_) {}
+  }, 250);
+}
+async function pickSymbol(idx, sym) {
+  readForms();
+  const h = state.holdings[idx]; if (!h) return;
+  h.symbol = sym;
+  render();
+  const relay = getCfg().relay;
+  if (!relay || state.data?.assets?.[sym]?.history) { fillPrice(idx); return; }
+  setStatus(`Getting ${sym} price…`);
+  try {
+    const res = await fetch(`${relay}/prices?symbols=${encodeURIComponent(sym)}`, { cache: "no-store" });
+    const body = await res.json();
+    if (!body.prices?.[sym]) throw new Error(Object.values(body.errors || {})[0] || "no price");
+    readForms(); applyRelay(body); fillPrice(idx); setStatus("");
+  } catch (e) { setStatus(`Couldn't get a price for ${sym} (${e.message}).`, "err"); }
+}
+function fillPrice(idx) {
+  const h = state.holdings[idx], a = state.data?.assets?.[h?.symbol];
+  if (h && a?.price && !h.cost) h.cost = Math.round(a.price * 10000) / 10000; // start from today's price; change it to what you paid
+  render();
 }
 
 function renderSettings() {
@@ -1012,7 +1086,9 @@ function readForms() {
     const i = +f.dataset.idx;
     const el = n => f.elements.namedItem(n).value;
     const nf = k => parseFloat(el(k)) || 0;
-    state.holdings[i] = f.classList.contains("div-row")
+    state.holdings[i] = f.classList.contains("metal-row")
+      ? { symbol: el("symbol"), unit: "g", qty: nf("qty"), cost: nf("cost"), date: el("date") }
+      : f.classList.contains("div-row")
       ? { div: true, symbol: el("symbol").trim().toUpperCase(), date: el("date"), bonus: nf("bonus"), cash: nf("cash"), reinvestQty: nf("reinvestQty"), reinvestPrice: nf("reinvestPrice") }
       : f.classList.contains("manual-row")
       ? { manual: true, name: el("name").trim(), invested: parseFloat(el("invested")) || 0, value: parseFloat(el("value")) || 0, currency: el("currency"), date: el("date"), category: el("category") }
@@ -1021,7 +1097,9 @@ function readForms() {
 }
 
 document.addEventListener("click", e => {
+  if (!e.target.closest(".ac-wrap")) document.querySelectorAll(".ac").forEach(d => d.innerHTML = "");
   const t = e.target.closest("button, .holding, .al-row.cat");
+  if (t?.dataset.pick) { pickSymbol(+t.dataset.idx, t.dataset.pick); return; }
   if (t?.dataset.prange) { state.pRange = +t.dataset.prange; render(); return; }
   if (t?.id === "sync-now") { syncPull().then(ok => { setStatus(state.syncError || (ok ? "Synced." : "Up to date."), state.syncError ? "err" : "ok"); render(); setTimeout(() => setStatus(""), 3000); }); return; }
   if (t?.id === "sync-off") { localStorage.removeItem(SYNC_KEY); state.syncedAt = null; render(); return; }
@@ -1049,7 +1127,7 @@ document.addEventListener("click", e => {
     localStorage.setItem(PLAN_KEY, JSON.stringify(cur)); syncPush(); render(); return;
   }
   if (t?.dataset.alloc) { state.alloc = t.dataset.alloc; render(); return; }
-  if (t?.dataset.sort) { state.sort = t.dataset.sort; render(); return; }
+  if (t?.dataset.show) { state.show = t.dataset.show; render(); return; }
   if (t?.dataset.nf) { state.newsFilter = t.dataset.nf; render(); return; }
   if (t?.dataset.open) { state.detail = t.dataset.open; render(); window.scrollTo(0, 0); return; }
   if (!t) return;
@@ -1059,10 +1137,12 @@ document.addEventListener("click", e => {
   else if (t.matches(".holding")) { state.detail = t.dataset.sym; render(); window.scrollTo(0, 0); }
   else if (t.dataset.range) { state.range = +t.dataset.range; render(); }
   else if (t.id === "add") { readForms(); state.holdings.push({ symbol: "", qty: 0, cost: 0, date: today() }); render(); }
+  else if (t.id === "add-metal") { readForms(); const g = state.data?.assets?.["GC=F"]?.price; state.holdings.push({ symbol: "GC=F", unit: "g", qty: 0, cost: g ? Math.round(g / OZ_G * 100) / 100 : 0, date: today() }); render(); }
   else if (t.id === "add-div") { readForms(); const kw = state.holdings.find(h => /\.KW$/.test(h.symbol || "")); state.holdings.push({ div: true, symbol: kw?.symbol || "", date: today(), bonus: 0, cash: 0, reinvestQty: 0, reinvestPrice: 0 }); render(); }
   else if (t.id === "add-manual") { readForms(); state.holdings.push({ manual: true, name: "", invested: 0, value: 0, currency: "USD", date: today(), category: "Real estate" }); render(); }
   else if (t.dataset.del != null) { readForms(); state.holdings.splice(+t.dataset.del, 1); render(); }
-  else if (t.id === "save") { readForms(); state.holdings = state.holdings.filter(h => h.div ? h.symbol && (h.bonus || h.cash || h.reinvestQty) : h.manual ? h.name && (h.value > 0 || h.invested > 0) : h.symbol && h.qty > 0); saveHoldings(); state.tab = "portfolio"; render(); }
+  else if (t.id === "save") { readForms(); state.holdings = state.holdings.filter(h => h.div ? h.symbol && (h.bonus || h.cash || h.reinvestQty) : h.manual ? h.name && (h.value > 0 || h.invested > 0) : h.symbol && h.qty > 0); saveHoldings(); state.tab = "portfolio"; render();
+    if (state.holdings.some(h => h.symbol && !state.data?.assets?.[h.symbol]?.history)) updatePrices(); }
   else if (t.id === "clear") { state.holdings = []; saveHoldings(); render(); }
   else if (t.id === "refresh") updatePrices();
   else if (t.id === "cfg-save") {
@@ -1073,6 +1153,7 @@ document.addEventListener("click", e => {
 });
 
 document.addEventListener("input", e => {
+  if (e.target.classList.contains("sym-in")) { symbolSearch(e.target); return; }
   if (e.target.form?.id !== "plan-form") return;
   const sum = PLAN_CATS.reduce((s, c) => s + (parseFloat(e.target.form.elements.namedItem("t:" + c).value) || 0), 0);
   const el = $("#plan-sum"); el.textContent = fmt(sum, 1) + "%"; el.className = "num " + (Math.abs(sum - 100) > 0.01 ? "down" : "up");

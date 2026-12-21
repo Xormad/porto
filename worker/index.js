@@ -28,6 +28,7 @@ export default {
     const url = new URL(request.url);
     try {
       if (url.pathname === "/prices") return await prices(url, ctx, cors);
+      if (url.pathname === "/search") return await search(url, cors);
       if (url.pathname === "/portfolio") return await portfolio(request, env, cors);
       if (url.pathname === "/admin" && request.method === "POST") return await admin(request, env);
     } catch (e) {
@@ -36,6 +37,19 @@ export default {
     return json({ error: "not found" }, 404, cors);
   },
 };
+
+// ---------- ticker search (for the "Symbol" box) ----------
+async function search(url, cors) {
+  const q = (url.searchParams.get("q") || "").trim().slice(0, 40);
+  if (!q) return json({ quotes: [] }, 200, cors);
+  const yahoo = `https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=8&newsCount=0&listsCount=0`;
+  const res = await fetch(yahoo, { headers: { "User-Agent": "Mozilla/5.0", "Accept": "application/json" }, cf: { cacheTtl: 3600, cacheEverything: true } });
+  if (!res.ok) return json({ error: "search failed (" + res.status + ")" }, 502, cors);
+  const d = await res.json();
+  const quotes = (d.quotes || []).filter(x => x.symbol && SYMBOL_RE.test(x.symbol) && x.quoteType !== "OPTION").slice(0, 8)
+    .map(x => ({ symbol: x.symbol, name: x.shortname || x.longname || "", exch: x.exchDisp || x.exchange || "", type: x.typeDisp || x.quoteType || "" }));
+  return json({ quotes }, 200, { ...cors, "Cache-Control": "public, max-age=3600" });
+}
 
 // ---------- prices ----------
 async function prices(url, ctx, cors) {
@@ -140,7 +154,9 @@ function clean(list) {
   return list.slice(0, 500).map(h => {
     if (h.div) return { div: true, symbol: str(h.symbol, 20).toUpperCase(), date: date(h.date), bonus: num(h.bonus), cash: num(h.cash), reinvestQty: num(h.reinvestQty), reinvestPrice: num(h.reinvestPrice) };
     if (h.manual) return { manual: true, name: str(h.name), invested: num(h.invested), value: num(h.value), currency: str(h.currency, 3).toUpperCase() || "USD", date: date(h.date), category: str(h.category, 20) || "Other" };
-    return { symbol: str(h.symbol, 20).toUpperCase(), qty: num(h.qty), cost: num(h.cost), date: date(h.date) };
+    const row = { symbol: str(h.symbol, 20).toUpperCase(), qty: num(h.qty), cost: num(h.cost), date: date(h.date) };
+    if (h.unit === "g") row.unit = "g"; // gold/silver held in grams
+    return row;
   }).filter(h => h.div ? h.symbol : h.manual ? h.name : h.symbol && h.qty > 0);
 }
 

@@ -26,6 +26,12 @@
     "about": "Gold futures traded on COMEX, priced in US dollars per troy ounce."
   },
   {
+    "symbol": "SI=F",
+    "name": "Silver (futures, per ounce)",
+    "type": "commodity",
+    "about": "Silver futures traded on COMEX, priced in US dollars per troy ounce."
+  },
+  {
     "symbol": "CL=F",
     "name": "Crude oil WTI (futures, per barrel)",
     "type": "commodity",
