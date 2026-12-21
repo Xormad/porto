@@ -665,7 +665,10 @@ function renderPortfolio() {
 
   // Positions: value on top, % below. Daily = today's move, P&L = return since you bought.
   const daily = state.show !== "pl";
-  const rows = [...p.rows].sort((a, b) => (b.valueUsd || 0) - (a.valueUsd || 0));
+  // Group order Wahab wants; biggest value first inside each group
+  const ORDER = ["US stocks", "Kuwait (KSE)", "Commodities", "Other markets", "Real estate", "Fixed deposit", "Cash", "Other"];
+  const rank = r => { const i = ORDER.indexOf(category(r)); return i < 0 ? ORDER.length : i; };
+  const rows = [...p.rows].sort((a, b) => rank(a) - rank(b) || (b.valueUsd || 0) - (a.valueUsd || 0));
   h += `<div class="sec-row"><h2 class="sec">Positions</h2><div class="seg small-seg">${[["daily", "Daily"], ["pl", "P&L"]].map(([k, l]) => `<button data-show="${k}" class="${(daily ? "daily" : "pl") === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
     <div class="list">`;
   const right = (r) => {
