@@ -50,7 +50,7 @@ jobs:
           git diff --cached --quiet || git commit -m "Update market data"
           git push origin HEAD:main
       - uses: actions/configure-pages@v6
-      - uses: actions/upload-pages-artifact@v4
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: .
       # GitHub sometimes briefly can't find the files just uploaded; wait and try once more.
