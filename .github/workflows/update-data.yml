@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy2.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -40,13 +40,25 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Start from the newest main (a re-run or another run may have saved data meanwhile),
+          # then put our fresh data on top. The data file is fully regenerated, so ours wins.
+          cp data/data.json "$RUNNER_TEMP/data.json"
+          git fetch origin main
+          git reset --hard origin/main
+          cp "$RUNNER_TEMP/data.json" data/data.json
           git add data/data.json
           git diff --cached --quiet || git commit -m "Update market data"
-          git pull --rebase
-          git push
+          git push origin HEAD:main
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
           path: .
+      # GitHub sometimes briefly can't find the files just uploaded; wait and try once more.
       - id: deploy
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - if: steps.deploy.outcome == 'failure'
+        run: sleep 45
+      - id: deploy2
+        if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v4
