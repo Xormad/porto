@@ -16,9 +16,9 @@ jobs:
     steps:
       - if: env.HAS_TOKEN != 'true'
         run: echo "Cloudflare secrets not added yet, skipping deploy."
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         if: env.HAS_TOKEN == 'true'
-      - uses: cloudflare/wrangler-action@v3
+      - uses: cloudflare/wrangler-action@v4
         if: env.HAS_TOKEN == 'true'
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
