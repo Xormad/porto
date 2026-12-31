@@ -65,8 +65,11 @@ function loadHoldings() {
     const saved = JSON.parse(localStorage.getItem(STORE_KEY));
     if (Array.isArray(saved)) { state.holdings = saved; state.isExample = false; return; }
   } catch (_) {}
-  state.holdings = EXAMPLE_HOLDINGS.map(h => ({ ...h }));
-  state.isExample = true;
+  // Nothing saved on this phone (first visit, or the phone cleared the app's data).
+  // Real holdings live in private storage, so show an empty portfolio with a hint instead of made-up ones.
+  state.holdings = [];
+  state.isExample = false;
+  state.noLocal = true;
 }
 function saveHoldings() {
   localStorage.setItem(STORE_KEY, JSON.stringify(state.holdings));
@@ -92,7 +95,8 @@ async function syncPull() {
       if (doc.plan) localStorage.setItem(PLAN_KEY, JSON.stringify(doc.plan));
       return true;
     }
-    if (!state.isExample) syncPush(); // storage empty: upload what this phone has
+    // Storage empty: upload what this phone has, but never the test portfolio or an empty list.
+    if (!state.isExample && !state.noLocal && state.holdings.length) syncPush();
   } catch (e) { state.syncError = "Sync failed (" + e.message + "). Using the copy on this phone."; }
   return false;
 }
@@ -106,6 +110,30 @@ async function syncPush() {
     state.syncedAt = (await res.json()).updatedAt; state.syncError = null;
   } catch (e) { state.syncError = "Couldn't save to sync (" + e.message + "). Saved on this phone; will retry next save."; }
 }
+/* Turn on sync with a code copied from another device. Checks the code first, then loads the stored
+   holdings over whatever this device has (never uploads this device's copy). */
+async function connectSync(code) {
+  code = (code || "").trim().replace(/^.*key=/, "");
+  if (!/^[A-Za-z0-9_-]{20,}$/.test(code)) { setStatus("That doesn't look like a sync code. Copy it again from Settings in Safari.", "err"); return; }
+  setStatus("Connecting…");
+  try {
+    const res = await fetch(getCfg().relay + "/portfolio", { headers: { Authorization: "Bearer " + code }, cache: "no-store" });
+    if (res.status === 401) { setStatus("Code not accepted. Copy it again from Settings in Safari.", "err"); return; }
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const doc = await res.json();
+    localStorage.setItem(SYNC_KEY, code);
+    state.syncError = null; state.syncedAt = doc.updatedAt || null;
+    if (Array.isArray(doc.holdings)) {
+      state.holdings = doc.holdings; state.isExample = false; state.noLocal = false;
+      localStorage.setItem(STORE_KEY, JSON.stringify(doc.holdings));
+      if (doc.plan) localStorage.setItem(PLAN_KEY, JSON.stringify(doc.plan));
+    }
+    state.tab = "portfolio"; render(); window.scrollTo(0, 0);
+    setStatus(`Connected. Loaded ${state.holdings.length} holdings. Getting latest prices…`, "ok");
+    updatePrices();
+  } catch (e) { setStatus("Couldn't connect (" + e.message + "). Check your internet and try again.", "err"); }
+}
+
 /* Same merge rule as the storage: a stock's rows are replaced, manual assets matched by name, new dividends added. */
 function mergeHoldings(oldList, add) {
   const syms = new Set(add.filter(h => !h.manual && !h.div).map(h => h.symbol));
@@ -343,6 +371,7 @@ function banners() {
   let h = "";
   if (state.error) h += `<div class="banner err">${esc(state.error)}</div>`;
   if (state.syncError) h += `<div class="banner err">${esc(state.syncError)}</div>`;
+  if (!getSyncKey() && !state.isExample) h += `<div class="banner"><b>Private sync is off here.</b> Your holdings are safe in your private storage. Paste your sync code in Settings to load them. <button class="btn ghost" id="go-settings" style="margin-top:8px;display:block">Open Settings</button></div>`;
   if (state.isExample) h += `<div class="banner"><b>TEST PORTFOLIO.</b> Made-up quantities and buy prices for testing. Prices are real. Enter your own under <b>My holdings</b> when ready.</div>`;
   const errs = Object.keys(state.data?.errors || {});
   if (errs.length) h += `<div class="banner">Latest update failed for: ${esc(errs.join(", "))}. Showing older data for those.</div>`;
@@ -951,8 +980,12 @@ function renderSettings() {
   setHeader("Settings", false);
   const c = getCfg();
   return `<div class="card"><h2>Private sync</h2>
-    <p class="small muted" style="margin-top:0">${getSyncKey() ? `On. Holdings are stored privately on your Cloudflare and shared between your devices. Claude can add holdings for you.${state.syncedAt ? " Last change: " + esc(ago(state.syncedAt)) + "." : ""}` : "Off. Open the setup link Claude sent you on each device to turn it on."}</p>
-    ${getSyncKey() ? `<div class="btn-row"><button class="btn ghost" id="sync-now">Sync now</button><button class="btn ghost" id="sync-off">Turn off on this device</button></div>` : ""}
+    <p class="small muted" style="margin-top:0">${getSyncKey() ? `On. Holdings are stored privately on your Cloudflare and shared between your devices. Claude can add holdings for you.${state.syncedAt ? " Last change: " + esc(ago(state.syncedAt)) + "." : ""}` : "Off on this device. Paste your sync code below to load your holdings."}</p>
+    ${getSyncKey() ? `<div class="btn-row"><button class="btn ghost" id="sync-now">Sync now</button><button class="btn ghost" id="sync-copy">Copy sync code</button><button class="btn ghost" id="sync-off">Turn off on this device</button></div>
+      <p class="small muted">Sync code: use it to connect another device or the Home Screen app. Treat it like a password.</p>`
+    : `<label>Sync code</label><input id="sync-code" type="password" placeholder="Paste your sync code" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <div class="btn-row"><button class="btn" id="sync-connect">Connect</button></div>
+      <p class="small muted">Get the code in Safari: open the app there, Settings, Private sync, Copy sync code.</p>`}
   </div>
   <div class="card"><h2>Update button</h2>
     <p class="small muted" style="margin-top:0">Update uses the price relay first. The GitHub key is a slower backup (about 1 minute) if the relay fails. Saved only on this phone.</p>
@@ -1105,6 +1138,12 @@ document.addEventListener("click", e => {
   if (t?.dataset.pick) { pickSymbol(+t.dataset.idx, t.dataset.pick); return; }
   if (t?.dataset.prange) { state.pRange = +t.dataset.prange; render(); return; }
   if (t?.id === "sync-now") { syncPull().then(ok => { setStatus(state.syncError || (ok ? "Synced." : "Up to date."), state.syncError ? "err" : "ok"); render(); setTimeout(() => setStatus(""), 3000); }); return; }
+  if (t?.id === "sync-connect") { connectSync($("#sync-code").value); return; }
+  if (t?.id === "sync-copy") {
+    navigator.clipboard?.writeText(getSyncKey()).then(() => setStatus("Sync code copied. Paste it in the Home Screen app: Settings, Private sync.", "ok"), () => setStatus("Couldn't copy automatically.", "err"));
+    setTimeout(() => setStatus(""), 6000); return;
+  }
+  if (t?.id === "go-settings") { state.tab = "settings"; state.detail = null; render(); window.scrollTo(0, 0); return; }
   if (t?.id === "sync-off") { localStorage.removeItem(SYNC_KEY); state.syncedAt = null; render(); return; }
   if (t?.id === "imp-check") { importPreview($("#imp-text").value.trim()); return; }
   if (t?.id === "imp-cancel") { state.pendingImport = null; $("#imp-preview").innerHTML = ""; return; }
@@ -1203,6 +1242,8 @@ document.addEventListener("error", e => { if (e.target.classList?.contains("n-im
   const m = location.hash.match(/key=([A-Za-z0-9_-]{20,})/);
   if (m) { localStorage.setItem(SYNC_KEY, m[1]); history.replaceState(null, "", location.pathname); }
   loadHoldings();
+  // Ask the browser not to clear this app's saved data (holdings, sync key)
+  try { navigator.storage?.persist?.(); } catch (_) {}
   render();
   const pulled = syncPull();
   await loadData();
